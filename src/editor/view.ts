@@ -12,6 +12,11 @@
  *   - `ChangeSet.iterChanges` reports every change in a transaction, so the
  *     converted-span store maps its stored offsets through them exactly,
  *     without re-scanning the document.
+ *
+ * The Phase 4 controls live here too, because they are all editor gestures:
+ * a keypress, a click, or a button. Each one turns into a transaction, and
+ * each one goes through the same pure planning functions the auto-converter
+ * uses.
  */
 
 import {
@@ -33,9 +38,14 @@ import { highlightSelectionMatches } from '@codemirror/search';
 
 import type { DetectorWordlists } from '../core/detector';
 import { isWordBoundary } from '../core/detector';
-import { SpanStore } from './spans';
+import { SpanStore, type ConvertedSpan } from './spans';
 import { planConversion } from './pipeline';
 import type { EditorMode } from './decision';
+import { nextMode } from './modes';
+import { planRevert, planToggle } from './toggle';
+import type { IgnoreList } from './ignorelist';
+import { findProtectedRanges } from './protected';
+import { WordPopover } from './popover';
 
 /**
  * A report of one conversion, handed back to the application.
@@ -46,6 +56,18 @@ export interface ConversionReport {
   /** The Bengali that replaced it. */
   bengali: string;
   /** Where the conversion happened. */
+  from: number;
+}
+
+/**
+ * A report of one revert, handed back to the application.
+ */
+export interface RevertReport {
+  /** The Latin that was restored. */
+  latin: string;
+  /** The Bengali that was replaced. */
+  bengali: string;
+  /** Where the revert happened. */
   from: number;
 }
 
@@ -199,8 +221,23 @@ export interface EditorSettings {
   lists: DetectorWordlists;
   /** The editor's operating mode. */
   mode: EditorMode;
+  /** The words the user never wants converted. */
+  ignoreList?: IgnoreList | null;
   /** Called after each conversion, so the application can show a status. */
   onConversion?: (report: ConversionReport) => void;
+  /** Called after each revert, so the application can show a status. */
+  onRevert?: (report: RevertReport) => void;
+  /** Called when the operating mode changes. */
+  onModeChange?: (mode: EditorMode) => void;
+  /** Called when the user ignores or un-ignores a word. */
+  onIgnoreChange?: (word: string, ignored: boolean) => void;
+  /**
+   * Called when the user asks for a word to be ignored.
+   *
+   * The editor flips the word in its own ignore list; the application is
+   * told so it can persist the list.
+   */
+  onRequestIgnore?: (word: string, ignored: boolean) => void;
 }
 
 /**
@@ -211,12 +248,26 @@ export interface ProbhatEditor {
   view: EditorView;
   /** The converted-span store. */
   spans: SpanStore;
+  /** The inline word control's popover. */
+  popover: WordPopover;
   /** Replace the wordlists, once they have loaded. */
   setWordlists: (lists: DetectorWordlists) => void;
   /** Change the operating mode. */
   setMode: (mode: EditorMode) => void;
+  /** The current operating mode. */
+  getMode: () => EditorMode;
   /** The current document text. */
   getText: () => string;
+  /**
+   * Open the inline control over the word at `position`.
+   *
+   * This is what a click on a word does. It is exposed so the control can
+   * be driven without synthesising pointer coordinates.
+   *
+   * @param position The offset that was clicked.
+   * @returns `true` when the control was opened.
+   */
+  openControlAt: (position: number) => boolean;
   /** Destroy the editor. */
   destroy: () => void;
 }
@@ -227,6 +278,7 @@ export interface ProbhatEditor {
 interface EditorRuntime {
   lists: DetectorWordlists;
   mode: EditorMode;
+  ignoreList: IgnoreList | null;
 }
 
 /**
@@ -239,7 +291,10 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
   const runtime: EditorRuntime = {
     lists: settings.lists,
     mode: settings.mode,
+    ignoreList: settings.ignoreList ?? null,
   };
+
+  const popover = new WordPopover(parent);
 
   const view = new EditorView({
     parent,
@@ -250,12 +305,17 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
         drawSelection(),
         highlightActiveLine(),
         highlightSelectionMatches(),
+        // The control extension comes *before* the history keymap, so that
+        // its `Mod-z` binding wins: the one-keystroke revert takes priority
+        // over the ordinary undo, because it is the more useful answer
+        // right after a conversion.
+        probhatControlExtension(runtime, settings, popover),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         spanStoreField,
         spanHistoryExtension,
         EditorView.lineWrapping,
         placeholder('Type here. Probhat Bangla is converted as you finish each word.'),
-        probhatConversionExtension(runtime, settings.onConversion),
+        probhatConversionExtension(runtime, settings),
         EditorView.theme({
           '&': { height: '100%' },
           '.cm-content': {
@@ -273,14 +333,22 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
   return {
     view,
     spans: view.state.field(spanStoreField),
+    popover,
     setWordlists: (next) => {
       runtime.lists = next;
     },
     setMode: (next) => {
       runtime.mode = next;
+      settings.onModeChange?.(next);
     },
+    getMode: () => runtime.mode,
     getText: () => view.state.doc.toString(),
-    destroy: () => view.destroy(),
+    openControlAt: (position: number) =>
+      openWordControl(view, position, runtime, settings, popover),
+    destroy: () => {
+      popover.destroy();
+      view.destroy();
+    },
   };
 }
 
@@ -294,7 +362,7 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
  */
 function probhatConversionExtension(
   runtime: EditorRuntime,
-  onConversion?: (report: ConversionReport) => void,
+  settings: EditorSettings,
 ): Extension {
   return EditorView.domEventHandlers({
     keydown(event, view) {
@@ -320,6 +388,7 @@ function probhatConversionExtension(
         runtime.lists,
         spans,
         runtime.mode,
+        { ignoreList: runtime.ignoreList },
       );
 
       if (plan.kind === 'none') return false;
@@ -356,10 +425,326 @@ function probhatConversionExtension(
       view.dispatch(tr);
 
       if (isConversion) {
-        onConversion?.({ latin: plan.latin!, bengali: plan.bengali!, from: plan.from });
+        settings.onConversion?.({ latin: plan.latin!, bengali: plan.bengali!, from: plan.from });
       }
 
       return true;
     },
   });
+}
+
+/**
+ * The Phase 4 control extension: revert, mode switching, and the
+ * click-to-toggle gesture.
+ *
+ * Each control is an *editor gesture* — a keypress or a click — so each one
+ * belongs here rather than in a pure module. What each one *does* is
+ * planned by a pure function, so the decisions stay testable.
+ */
+function probhatControlExtension(
+  runtime: EditorRuntime,
+  settings: EditorSettings,
+  popover: WordPopover,
+): Extension {
+  return [
+    // The one-keystroke revert. It is bound ahead of the history keymap, so
+    // it wins over the ordinary undo when a conversion can be reverted.
+    keymap.of([
+      {
+        key: 'Mod-z',
+        run: (view) => revertLastConversion(view, settings),
+      },
+      {
+        key: 'Alt-b',
+        run: () => {
+          const mode = nextMode(runtime.mode);
+          runtime.mode = mode;
+          settings.onModeChange?.(mode);
+          return true;
+        },
+      },
+      {
+        key: 'Escape',
+        run: () => {
+          if (!popover.visible) return false;
+          popover.hide();
+          return true;
+        },
+      },
+    ]),
+
+    // The click-to-toggle gesture: a click on a word opens the inline
+    // control over it.
+    EditorView.domEventHandlers({
+      mousedown(event, view) {
+        // Only a plain left click opens the control. A modifier means the
+        // user wants something else — a selection, a context menu.
+        if (event.button !== 0) return false;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+
+        const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (position === null) return false;
+
+        // A click outside the word that the control is already showing closes
+        // it rather than opening a new one.
+        const existing = popover.state;
+        if (existing && (position < existing.from || position >= existing.to)) {
+          popover.hide();
+          return false;
+        }
+
+        return openWordControl(view, position, runtime, settings, popover);
+      },
+    }),
+  ];
+}
+
+/**
+ * Revert the most recent auto-conversion back to its original Latin.
+ *
+ * This is *not* the ordinary undo. The ordinary undo would take back the
+ * boundary character too, and the user would have to press it twice to get
+ * the Latin back. A revert takes back exactly the conversion and leaves
+ * everything else — the boundary character, anything typed since — alone.
+ *
+ * The revert is exact: the Latin is the keystrokes the user typed, restored
+ * verbatim.
+ *
+ * @param view The editor view.
+ * @param settings The editor's settings.
+ * @returns `true` when a conversion was reverted.
+ */
+export function revertLastConversion(
+  view: EditorView,
+  settings: EditorSettings,
+): boolean {
+  const spans = view.state.field(spanStoreField);
+
+  // The most recent conversion is the last recorded span, and it is the one
+  // nearest the end of the document.
+  const span = spans.all[spans.size - 1];
+  if (!span) return false;
+
+  // The span must still describe the document: if the user has edited the
+  // converted text since, the recorded Bengali no longer matches what is
+  // there, and reverting it would clobber their edit.
+  const current = view.state.doc.sliceString(span.from, span.to);
+  if (current !== span.bengali) return false;
+
+  const plan = planRevert(span.from, span.to, span.latin, span.bengali);
+  if (plan.kind !== 'to-latin') return false;
+
+  view.dispatch({
+    changes: { from: plan.from, to: plan.to, insert: plan.latin },
+    effects: removeSpan.of({
+      from: plan.from,
+      to: plan.to,
+      latin: plan.latin,
+      bengali: plan.bengali,
+    }),
+    userEvent: 'input.complete',
+  });
+
+  settings.onRevert?.({ latin: plan.latin, bengali: plan.bengali, from: plan.from });
+  return true;
+}
+
+/**
+ * Open the inline control over the word at `position`.
+ *
+ * The control offers what the word's state allows: a toggle back to Latin
+ * for a converted word, a toggle to Bengali for a Latin word the detector
+ * recognises, and always the ignore action.
+ *
+ * @param view The editor view.
+ * @param position The offset that was clicked.
+ * @param runtime The live settings.
+ * @param settings The editor's settings.
+ * @param popover The inline control's popover.
+ * @returns `true` when the control was opened.
+ */
+export function openWordControl(
+  view: EditorView,
+  position: number,
+  runtime: EditorRuntime,
+  settings: EditorSettings,
+  popover: WordPopover,
+): boolean {
+  const spans = view.state.field(spanStoreField);
+  const text = view.state.doc.toString();
+
+  const span = spans.spanAt(position);
+
+  // The word is the whole run of word characters, but a converted span may
+  // cover a run the word-boundary rules would split. When the click lands
+  // inside a converted span, the span *is* the word.
+  const word = span
+    ? { from: span.from, to: span.to, text: span.bengali }
+    : findWordAt(text, position);
+
+  if (!word) return false;
+
+  // A word inside code or a quotation is not prose, so it is never
+  // converted — but it may still be ignored.
+  const protectedRanges = findProtectedRanges(text);
+  const inProtectedRegion = protectedRanges.some(
+    (range) => word.from < range.to && word.to > range.from,
+  );
+
+  // The detector decides whether the word could be converted. It is asked
+  // only for a word that is not protected and is not already Bengali.
+  const convertible =
+    !inProtectedRegion &&
+    !span &&
+    planToggle(word.from, word.to, word.text, runtime.lists).kind === 'to-bengali';
+
+  const rect = view.coordsAtPos(word.from) ?? view.coordsAtPos(position);
+
+  popover.show(
+    {
+      word: word.text,
+      from: word.from,
+      to: word.to,
+      span,
+      ignored: runtime.ignoreList?.has(word.text) ?? false,
+      convertible,
+      rect: rect ?? { top: 0, left: 0, bottom: 0, right: 0 },
+    },
+    {
+      onToggleToLatin: () => {
+        if (!span) return;
+        if (!revertSpan(view, span)) return;
+        settings.onRevert?.({ latin: span.latin, bengali: span.bengali, from: span.from });
+      },
+      onToggleToBangla: () => convertWord(view, word.from, word.to, word.text, runtime, settings),
+      onIgnore: () => toggleIgnored(runtime, settings, word.text),
+      onUnignore: () => toggleIgnored(runtime, settings, word.text),
+    },
+  );
+
+  return true;
+}
+
+/**
+ * Put a converted span back to the Latin it came from.
+ *
+ * The revert is exact: the Latin is the keystrokes the user typed. The span
+ * must still describe the document — if the user has edited the converted
+ * text since, their edit is left alone.
+ *
+ * @param view The editor view.
+ * @param span The converted span.
+ * @returns `true` when the span was reverted.
+ */
+export function revertSpan(view: EditorView, span: ConvertedSpan): boolean {
+  const current = view.state.doc.sliceString(span.from, span.to);
+  if (current !== span.bengali) return false;
+
+  const plan = planRevert(span.from, span.to, span.latin, span.bengali);
+  if (plan.kind !== 'to-latin') return false;
+
+  view.dispatch({
+    changes: { from: plan.from, to: plan.to, insert: plan.latin },
+    effects: removeSpan.of({
+      from: plan.from,
+      to: plan.to,
+      latin: plan.latin,
+      bengali: plan.bengali,
+    }),
+    userEvent: 'input.complete',
+  });
+
+  return true;
+}
+
+/**
+ * Convert a Latin word to Bengali, and record it as a converted span.
+ *
+ * @param view The editor view.
+ * @param from Where the word starts.
+ * @param to Where the word ends.
+ * @param text The word's Latin.
+ * @param runtime The live settings.
+ * @param settings The editor's settings.
+ * @returns `true` when the word was converted.
+ */
+export function convertWord(
+  view: EditorView,
+  from: number,
+  to: number,
+  text: string,
+  runtime: EditorRuntime,
+  settings: EditorSettings,
+): boolean {
+  const plan = planToggle(from, to, text, runtime.lists);
+  if (plan.kind !== 'to-bengali') return false;
+
+  view.dispatch({
+    changes: { from: plan.from, to: plan.to, insert: plan.bengali },
+    effects: recordSpan.of({
+      from: plan.from,
+      to: plan.from + plan.bengali.length,
+      latin: plan.latin,
+      bengali: plan.bengali,
+    }),
+    userEvent: 'input.complete',
+  });
+
+  settings.onConversion?.({
+    latin: plan.latin,
+    bengali: plan.bengali,
+    from: plan.from,
+  });
+
+  return true;
+}
+
+/**
+ * The word around a click position.
+ *
+ * Unlike the word the user is *typing* — which ends at the caret — a
+ * clicked word is the run of word characters on *both* sides of the click.
+ */
+function findWordAt(
+  text: string,
+  position: number,
+): { from: number; to: number; text: string } | null {
+  if (text.length === 0) return null;
+
+  const clamped = Math.max(0, Math.min(position, text.length - 1));
+
+  // A click on whitespace is not a click on a word.
+  if (isWordBoundary(text[clamped] ?? '')) return null;
+
+  let from = clamped;
+  while (from > 0 && !isWordBoundary(text[from - 1] ?? '')) from -= 1;
+
+  let to = clamped + 1;
+  while (to < text.length && !isWordBoundary(text[to] ?? '')) to += 1;
+
+  return { from, to, text: text.slice(from, to) };
+}
+
+/**
+ * Ignore a word, so it is never converted again.
+ *
+ * The list is consulted before the detector, so an ignored word is left
+ * alone no matter what the mode says.
+ *
+ * @param runtime The live settings.
+ * @param settings The editor's settings.
+ * @param word The word to ignore.
+ * @returns `true` when the word is ignored afterwards.
+ */
+export function toggleIgnored(
+  runtime: EditorRuntime,
+  settings: EditorSettings,
+  word: string,
+): boolean {
+  if (!runtime.ignoreList) return false;
+
+  const ignored = runtime.ignoreList.toggle(word);
+  settings.onIgnoreChange?.(word, ignored);
+  settings.onRequestIgnore?.(word, ignored);
+  return ignored;
 }

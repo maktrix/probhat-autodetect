@@ -61,6 +61,13 @@ body {
   padding-bottom: 0.75rem;
 }
 
+.app__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
 .app__title {
   margin: 0;
   font-size: 1.1rem;
@@ -72,10 +79,57 @@ body {
   margin: 0;
   font-size: 0.8rem;
   color: var(--muted);
-  text-align: right;
+}
+
+.app__controls {
+  flex: none;
+}
+
+/*
+ * The mode switcher is a compact segmented control: the three modes sit
+ * side by side, and the active one is filled.
+ */
+.mode-switcher {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  overflow: hidden;
+}
+
+.mode-switcher__button {
+  appearance: none;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mode-switcher__button:first-child {
+  border-left: 0;
+}
+
+.mode-switcher__button:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--fg);
+}
+
+.mode-switcher__button--active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.mode-switcher__button--active:hover {
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .app__editor {
+  position: relative;
   flex: 1;
   min-height: 12rem;
   border: 1px solid var(--border);
@@ -95,6 +149,65 @@ body {
 .app__hint {
   font-size: 0.8rem;
   color: var(--muted);
+}
+
+.app__keys {
+  display: block;
+  margin-top: 0.25rem;
+}
+
+.app__keys kbd {
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0 0.25rem;
+  font-family: var(--font-ui);
+  font-size: 0.75rem;
+}
+
+/*
+ * The inline word control: a compact panel over a clicked word. It sits
+ * inside the editor's own box, so it moves with the editor.
+ */
+.word-control {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 11rem;
+  padding: 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--bg);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+
+.word-control[hidden] {
+  display: none;
+}
+
+.word-control__note {
+  margin: 0;
+  padding: 0.2rem 0.35rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.word-control__action {
+  appearance: none;
+  border: 0;
+  border-radius: 0.3rem;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.78rem;
+  text-align: left;
+  padding: 0.3rem 0.35rem;
+  cursor: pointer;
+}
+
+.word-control__action:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 /*

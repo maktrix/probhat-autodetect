@@ -12,7 +12,9 @@
 
 import { classify, type Classification, type DetectorWordlists } from '../core/detector';
 import { containsBengali } from './vocab';
-import { isProtected } from './protected';
+import { isProtected, type ProtectedRange } from './protected';
+import { overlapsProtected } from './protected';
+import type { IgnoreList } from './ignorelist';
 
 /**
  * The editor's operating mode.
@@ -36,6 +38,21 @@ export interface ConversionDecision {
 }
 
 /**
+ * The extra facts the decision needs beyond the word itself.
+ *
+ * These are collected by the caller and passed in, so that this function
+ * stays pure and testable: the ignore list is asked whether it knows the
+ * word, and the protected ranges are asked whether they cover the word's
+ * place in the document.
+ */
+export interface DecisionContext {
+  /** The words the user never wants converted. */
+  ignoreList?: IgnoreList | null;
+  /** The protected regions of the document. */
+  protectedRanges?: readonly ProtectedRange[];
+}
+
+/**
  * Decide whether a word should be converted.
  *
  * The order of the checks is the order of the cheapness, and each one is a
@@ -44,19 +61,24 @@ export interface ConversionDecision {
  *   1. An empty word is nothing to convert.
  *   2. A word that already contains Bengali is converted text. Re-converting
  *      it would corrupt it.
- *   3. A protected token (URL, email, domain) is not prose.
- *   4. The mode decides, once the word is eligible.
+ *   3. A word the user has explicitly ignored is never converted. The
+ *      user's correction outranks the detector.
+ *   4. A protected token (URL, email, domain) is not prose.
+ *   5. A word inside a protected region (code, a quote) is not prose.
+ *   6. The mode decides, once the word is eligible.
  *
  * @param word The word to consider.
  * @param context The neighbouring tokens, as the detector sees them.
  * @param lists The wordlists the detector consults.
  * @param mode The editor's operating mode.
+ * @param extras The ignore list and the document's protected regions.
  */
 export function decideConversion(
   word: string,
   context: string[],
   lists: DetectorWordlists,
   mode: EditorMode = 'auto',
+  extras: DecisionContext = {},
 ): ConversionDecision {
   if (word.length === 0) {
     return { convert: false, bengali: '', classification: null, reason: 'empty' };
@@ -68,6 +90,15 @@ export function decideConversion(
       bengali: '',
       classification: null,
       reason: 'already-bengali',
+    };
+  }
+
+  if (extras.ignoreList?.has(word)) {
+    return {
+      convert: false,
+      bengali: '',
+      classification: null,
+      reason: 'ignored',
     };
   }
 
@@ -113,4 +144,22 @@ export function decideConversion(
     classification,
     reason: `label-${classification.label}`,
   };
+}
+
+/**
+ * Is this word inside a protected region of the document?
+ *
+ * The caller supplies the document's protected ranges, so the check stays
+ * pure. A range that is empty covers nothing.
+ *
+ * @param ranges The document's protected regions.
+ * @param from The start offset of the word.
+ * @param to The end offset of the word.
+ */
+export function isInProtectedRegion(
+  ranges: readonly ProtectedRange[],
+  from: number,
+  to: number,
+): boolean {
+  return overlapsProtected(ranges, from, to);
 }

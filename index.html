@@ -8,13 +8,21 @@
   <body>
     <div class="app">
       <header class="app__bar">
-        <h1 class="app__title">Probhat Editor</h1>
-        <p class="app__status" id="status">Loading dictionaries…</p>
+        <div class="app__identity">
+          <h1 class="app__title">Probhat Editor</h1>
+          <p class="app__status" id="status">Loading dictionaries…</p>
+        </div>
+        <div class="app__controls" id="controls"></div>
       </header>
       <main class="app__editor" id="editor"></main>
       <footer class="app__hint">
         Type on an English keyboard. Words that are really Probhat Bangla are
         converted as you finish them.
+        <span class="app__keys">
+          <kbd>Ctrl</kbd>+<kbd>Z</kbd> reverts the last conversion ·
+          <kbd>Alt</kbd>+<kbd>B</kbd> changes the mode · click a word for its
+          controls.
+        </span>
       </footer>
     </div>
     <script type="module" src="/src/main.ts"></script>

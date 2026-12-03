@@ -16,6 +16,7 @@ import { createModeSwitcher } from './editor/modeswitcher';
 import { createSettingsPanel } from './editor/settingspanel';
 import { loadSettings } from './editor/settings';
 import { loadDraftStore, toSourceText } from './editor/drafts';
+import { createDraftSwitcher } from './editor/draftswitcher';
 import {
   EXPORT_MIME_TYPES,
   exportFileName,
@@ -139,6 +140,12 @@ settingsButton.addEventListener('click', () => {
   else settingsPanel.open();
 });
 
+const draftsButton = toolbarButton('Drafts', 'draft-panel__open');
+draftsButton.addEventListener('click', () => {
+  if (draftSwitcher.visible) draftSwitcher.close();
+  else draftSwitcher.open();
+});
+
 const txtButton = toolbarButton('Export .txt', 'toolbar__export-txt');
 txtButton.addEventListener('click', () => {
   void runExport('txt');
@@ -151,6 +158,7 @@ docxButton.addEventListener('click', () => {
 
 toolbar.appendChild(txtButton);
 toolbar.appendChild(docxButton);
+toolbar.appendChild(draftsButton);
 toolbar.appendChild(settingsButton);
 
 // --- The drafts -----------------------------------------------------------
@@ -200,6 +208,150 @@ function scheduleDraftSave(): void {
     draftTimer = undefined;
     saveDraft();
   }, 800);
+}
+
+/**
+ * The draft switcher.
+ *
+ * The switcher knows nothing about drafts beyond their names, so all the
+ * saving and loading happens here: the panel reports the name the user
+ * picked, and this code moves the document over.
+ */
+const draftSwitcher = createDraftSwitcher(document.body, drafts, {
+  onOpen: (name) => {
+    openDraft(name);
+  },
+  onCreate: (name) => {
+    createDraft(name);
+  },
+  onDelete: (name) => {
+    deleteDraft(name);
+  },
+  onRename: (from, to) => {
+    renameDraft(from, to);
+  },
+});
+
+/**
+ * Put a draft's text into the editor, replacing whatever is there.
+ *
+ * The draft holds the *source* text, so the converted spans are cleared and
+ * the detector gets to run again from scratch on the restored document.
+ *
+ * @param name The draft to open.
+ */
+function openDraft(name: string): void {
+  // The draft being left is saved first, so its text is not lost by the
+  // switch.
+  saveDraft();
+
+  drafts.select(name);
+
+  const text = drafts.readText(name);
+
+  editor.view.dispatch({
+    changes: { from: 0, to: editor.view.state.doc.length, insert: text },
+  });
+  editor.spans.clear();
+
+  status.textContent = `Opened the draft “${name}”.`;
+  draftSwitcher.refresh();
+}
+
+/**
+ * Make a new draft and open it.
+ *
+ * The name is taken as given, except that an empty one is refused and a
+ * duplicate of an existing draft is given a number, so the user cannot
+ * quietly destroy a draft by typing a name that is already taken.
+ *
+ * @param name The new draft's name.
+ */
+function createDraft(name: string): void {
+  const wanted = name.trim();
+  if (wanted.length === 0) return;
+
+  saveDraft();
+
+  const unique = uniqueDraftName(wanted);
+  drafts.save(unique, '');
+  drafts.select(unique);
+
+  // The new draft is empty, so the editor is cleared rather than filled
+  // with the outgoing document.
+  editor.view.dispatch({
+    changes: { from: 0, to: editor.view.state.doc.length, insert: '' },
+  });
+  editor.spans.clear();
+
+  status.textContent = `Created the draft “${unique}”.`;
+  draftSwitcher.refresh();
+}
+
+/**
+ * A name that no draft is using yet.
+ *
+ * @param wanted The name the user asked for.
+ */
+function uniqueDraftName(wanted: string): string {
+  const base = wanted.toLowerCase();
+  if (!drafts.has(base)) return base;
+
+  let counter = 2;
+  while (drafts.has(`${base} ${counter}`)) counter += 1;
+  return `${base} ${counter}`;
+}
+
+/**
+ * Delete a draft.
+ *
+ * Deleting the draft that is open empties the editor; deleting another one
+ * leaves the document alone.
+ *
+ * @param name The draft to delete.
+ */
+function deleteDraft(name: string): void {
+  const wasCurrent = name === drafts.currentName;
+
+  drafts.remove(name);
+
+  if (!wasCurrent) {
+    status.textContent = `Deleted the draft “${name}”.`;
+    draftSwitcher.refresh();
+    return;
+  }
+
+  // The open draft is gone, so the editor is emptied and the pointer moved
+  // to another draft — the default one, if any is left.
+  const next = drafts.names()[0] ?? drafts.currentName;
+  drafts.select(next);
+  editor.view.dispatch({
+    changes: { from: 0, to: editor.view.state.doc.length, insert: '' },
+  });
+  editor.spans.clear();
+
+  status.textContent = `Deleted the draft “${name}”.`;
+  draftSwitcher.refresh();
+}
+
+/**
+ * Rename a draft.
+ *
+ * @param from The draft's current name.
+ * @param to The new name.
+ */
+function renameDraft(from: string, to: string): void {
+  const wanted = to.trim();
+  if (wanted.length === 0) return;
+
+  if (!drafts.rename(from, wanted)) {
+    status.textContent = `The draft “${wanted}” already exists.`;
+    draftSwitcher.refresh();
+    return;
+  }
+
+  status.textContent = `Renamed the draft to “${wanted}”.`;
+  draftSwitcher.refresh();
 }
 
 // --- The export -----------------------------------------------------------
@@ -276,6 +428,15 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 's') {
     event.preventDefault();
     void runExport('docx');
+    return;
+  }
+
+  // Ctrl+D opens the draft switcher, the way every other application
+  // reaches its documents.
+  if (event.key === 'd') {
+    event.preventDefault();
+    if (draftSwitcher.visible) draftSwitcher.close();
+    else draftSwitcher.open();
   }
 });
 

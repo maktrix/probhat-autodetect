@@ -18,9 +18,14 @@
  * paragraph". A `TextRun` carries a `font` for the Latin text and a separate
  * complex-script font for the Bengali, and a paragraph carries the bidi
  * setting that makes the Arabic-shaping algorithm apply.
+ *
+ * The `docx` library is loaded with a *dynamic* import, so the bundler splits
+ * it into its own chunk. It is a large library and most visits never export a
+ * `.docx`, so there is no reason to make every visitor download it; the chunk
+ * is fetched the first time the user asks for a Word document.
  */
 
-import { Document, Packer, Paragraph, TextRun } from 'docx';
+import type { Paragraph as DocxParagraph } from 'docx';
 
 /**
  * The formats the editor can export to.
@@ -98,6 +103,10 @@ export function exportTxt(text: string): Uint8Array {
 export async function exportDocx(text: string): Promise<Uint8Array> {
   const paragraphs = splitParagraphs(text);
 
+  // The library is fetched here rather than at the top of the module, so the
+  // bundler keeps it out of the main chunk.
+  const { Document, Packer, Paragraph, TextRun } = await import('docx');
+
   const document = new Document({
     creator: 'Probhat Auto-Detect Editor',
     title: 'Probhat Editor document',
@@ -122,7 +131,7 @@ export async function exportDocx(text: string): Promise<Uint8Array> {
     sections: [
       {
         properties: {},
-        children: paragraphs.map((line) => makeParagraph(line)),
+        children: paragraphs.map((line) => makeParagraph(Paragraph, TextRun, line)),
       },
     ],
   });
@@ -170,8 +179,20 @@ function splitParagraphs(text: string): string[] {
 
 /**
  * Build one paragraph, carrying the fonts and the bidi setting.
+ *
+ * The `docx` constructors are passed in rather than imported here, so this
+ * module holds no static reference to the library and the bundler can split
+ * it out.
+ *
+ * @param Paragraph The library's `Paragraph` constructor.
+ * @param TextRun The library's `TextRun` constructor.
+ * @param text The paragraph's text.
  */
-function makeParagraph(text: string): Paragraph {
+function makeParagraph(
+  Paragraph: typeof import('docx').Paragraph,
+  TextRun: typeof import('docx').TextRun,
+  text: string,
+): DocxParagraph {
   return new Paragraph({
     // Bengali runs right to left within its own script even though the
     // document as a whole is left-to-right.

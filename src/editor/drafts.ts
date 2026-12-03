@@ -259,6 +259,46 @@ export class DraftStore {
   }
 
   /**
+   * Rename a draft.
+   *
+   * The draft keeps its text and its timestamp; only its name changes. The
+   * rename is refused when the new name is empty or already taken, because
+   * renaming onto an existing draft would silently destroy that draft's
+   * text.
+   *
+   * Renaming the current draft moves the pointer with it, so the editor
+   * stays open on the same document.
+   *
+   * @param from The draft's current name.
+   * @param to The new name.
+   * @returns `true` when the draft was renamed.
+   */
+  rename(from: string, to: string): boolean {
+    const source = normalizeName(from);
+    const target = normalizeName(to);
+    if (target.length === 0) return false;
+    if (source === target) return true;
+    if (this.has(target)) return false;
+
+    const draft = this.readDraft(source);
+    if (!draft) return false;
+
+    // The text moves to the new key first, so a failure to write it leaves
+    // the old draft intact rather than losing it.
+    this.save(target, draft.text, draft.updatedAt);
+    if (!this.has(target)) return false;
+
+    this.remove(source);
+
+    // The pointer follows the draft it names, so the editor stays open.
+    if (this.current === source) {
+      this.select(target);
+    }
+
+    return true;
+  }
+
+  /**
    * The name of the draft that was open when the editor last closed.
    *
    * Used to reopen the same draft on the next visit. A pointer that names no

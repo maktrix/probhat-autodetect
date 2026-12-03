@@ -8,45 +8,228 @@ Bengali, and renders it as `ঈশ্বরের`. Real English words are left 
 
 ## Status
 
+All seven phases of the build plan are complete.
+
 | Phase | What | State |
 |---|---|---|
 | 0 | Ground-truth data | Done — hand-typed by the domain expert |
 | 1 | Converter core | Done |
 | 2 | Detector | Done |
-| 3 | Web editor shell | Not started |
-| 4 | Correction and control UX | Not started |
-| 5 | Evaluation and hardening | Not started |
-| 6 | Packaging | Not started |
+| 3 | Web editor shell | Done |
+| 4 | Correction and control UX | Done |
+| 5 | Evaluation and hardening | Done |
+| 6 | Packaging | Done |
+
+The build plan itself is in
+[`Probhat Auto-Detect Editor Phases and Prompts.md`](Probhat%20Auto-Detect%20Editor%20Phases%20and%20Prompts.md).
 
 ## Getting started
 
 ```bash
 npm install
-npm test            # the test suite
-npm run typecheck   # tsc --noEmit
-npm run eval        # the detector's precision/recall report
+npm test              # the test suite
+npm run typecheck     # tsc --noEmit
+npm run dev           # the dev server
 ```
 
-`npm run eval` reports the detector's recall on the hand-typed ground truth and
-its false positives on real English. The numbers it prints are the ones that
-decide whether the editor is usable, so run it after any change to
-`src/core/detector.ts`.
+## Scripts
+
+| Script | What it does |
+|---|---|
+| `npm test` | The whole test suite (`vitest run`). |
+| `npm run test:watch` | The same suite, in watch mode. |
+| `npm run typecheck` | `tsc --noEmit`. |
+| `npm run eval` | The detector's precision/recall report against the hand-typed ground truth and the full English dictionary. |
+| `npm run eval:mixed` | The Phase 5 harness: false conversions per 1,000 English words and missed conversions per 1,000 Probhat words, on the mixed corpus. |
+| `npm run dev` | The Vite dev server. |
+| `npm run build` | The production build into `dist/`, including the service worker and the web manifest. |
+| `npm run build:single` | The single-file build into `dist-single/` — one HTML file with everything inlined. |
+| `npm run preview` | Serves the built output. |
+
+`npm run eval` and `npm run eval:mixed` print the two numbers that decide
+whether the editor is usable, and the harness always prints them together:
+a threshold change that improves one and ruins the other is not an
+improvement. Run both after any change to `src/core/detector.ts`.
 
 ## Layout
 
 ```
-src/core/converter.ts   convert(latin) -> bangla      pure
-src/core/detector.ts    classify(word) -> {label,...} pure
-src/core/wordlists.ts   wordlist loading and lookup   pure
-testdata/               the hand-typed ground truth
-data/                   the reference wordlists
-tests/                  the test suite
+src/core/            the pure logic — no DOM, no network, no editor state
+  converter.ts       convert(latin) -> bangla
+  detector.ts        classify(word) -> {label, confidence, scores}
+  wordlists.ts       wordlist parsing and lookup
+src/editor/          the editor's own layers
+  view.ts            the CodeMirror view — the only module that touches the DOM
+  pipeline.ts        the conversion pipeline, as a pure plan
+  decision.ts        whether a word becomes Bengali
+  context.ts         the detector's context window, scoped to the sentence
+  wordrange.ts       the word the user is still typing
+  spans.ts           converted-span bookkeeping
+  toggle.ts          toggling a word between its Latin and Bengali forms
+  protected.ts       URLs, emails, code and quotes the converter must not touch
+  modes.ts           the three operating modes
+  modeswitcher.ts    the mode switcher (DOM)
+  wordcontrol.ts     what the click-to-toggle control offers
+  popover.ts         the popover over a clicked word (DOM)
+  settings.ts        the never-convert list and the detector's thresholds
+  settingspanel.ts   the settings drawer (DOM)
+  ignorelist.ts      the never-convert list on its own
+  drafts.ts          local drafts in localStorage
+  draftswitcher.ts   the draft switcher panel (DOM)
+  export.ts          .txt and .docx export
+  wordlists.ts       browser-side wordlist loading
+src/main.ts          the application entry point — the only place the DOM is wired
+testdata/            the hand-typed ground truth
+data/                the reference wordlists
+scripts/             the evaluation harnesses
+tests/               the test suite
 ```
+
+### The two kinds of module
 
 Everything under `src/core/` is **pure**: deterministic, side-effect-free, and
 importable outside a browser. No DOM, no network, no editor state. That is what
 lets the detector and the converter be tested in Node and reused by the
-evaluation harness.
+evaluation harnesses.
+
+Most of `src/editor/` is pure too, and says so at the top of the file. The
+exceptions are the four DOM modules — `view.ts`, `popover.ts`,
+`settingspanel.ts`, `draftswitcher.ts` and `modeswitcher.ts` — plus
+`wordlists.ts`, whose only DOM-aware operation is the `fetch` of the
+dictionaries. The DOM modules follow one rule: **they decide nothing.** The
+modes, the words the settings drawer offers, the actions the word control
+offers and the drafts themselves all live in a pure module next door; the DOM
+module reads them and writes them back. That is what keeps the UI testable
+without a browser, and it is why the test suite runs in jsdom only where
+CodeMirror is genuinely needed.
+
+## How the detector decides
+
+`classify(word)` returns `{ label, confidence, scores }` where `label` is
+`english`, `probhat`, or `unsure`. It reports a score per signal so the
+reasoning is inspectable rather than a black box:
+
+| Signal | Question |
+|---|---|
+| (a) | Is the word absent from the English dictionary? |
+| (b) | Is the letter sequence implausible for English (`jjj`, `asdf`)? |
+| (c) | Does it carry a slash or another symbol mid-word? |
+| (d) | Are the capitals or punctuation in odd places? |
+| (e) | Is the converted Bengali a valid Bengali word? |
+
+Signal (e) is the strongest. If converting yields a real Bengali word while the
+English reading is not a word, it is almost certainly Probhat.
+
+### Sentence context, weighted by distance
+
+Ambiguous words — `to` (টো), `na` (না), `banal` (বানাল) — are ordinary in both
+scripts, so they are resolved by **sentence context**, not in isolation.
+
+The window reaches **5 tokens** either side of the word, bounded by sentence
+punctuation (`.`, `!`, `?`, `।`, `॥`) and by line breaks. Each neighbour is
+weighted by its distance: a neighbour one token away counts fully, and the
+weight **decays by 0.8 per token** of distance, so a neighbour four tokens away
+counts `0.8³ = 0.51` and one five tokens away `0.8⁴ = 0.41`.
+
+The **density** is the weighted share of the window that is Probhat, and the
+word is Probhat when the density reaches **0.4**. In practice that means
+roughly two Probhat neighbours out of five, or one adjacent Probhat neighbour
+plus one at distance two.
+
+So a single distant marker is no longer decisive — that was the rule Phase 2
+shipped, and it produced five false conversions on the corpora that the
+weighted rule eliminated. A word sitting in English prose has an English
+neighbourhood and its density stays below the threshold; a word inside Probhat
+prose has Probhat on both sides and its density rises above it.
+
+All three numbers — radius, decay and threshold — are tunable from the settings
+drawer, and the values above are the ones the Phase 5 sweep selected: they keep
+194 of the 195 context-only ground-truth tokens with no false conversions.
+
+A hyphen is word-internal in *both* scripts (`R-yr` → ড়-এর, and
+`well-known`), so it is never a signal on its own. A hyphenated token is
+judged by its parts instead, and when the parts genuinely do not settle it
+(`X-ray` and `M-yr` have the same shape), the sentence decides.
+
+## Using the editor
+
+### Typing and conversion
+
+The editor converts a word when it is *finished* — on a space or a piece of
+punctuation. The conversion is applied as a single transaction, so the
+document never shows an intermediate state, and the caret is computed from the
+plan rather than restored by hand. A word that has already been converted is
+never re-evaluated, so editing inside it is safe.
+
+### Correction
+
+| Action | How |
+|---|---|
+| Undo the last auto-conversion | `Ctrl+Z` |
+| Toggle a word between Latin and Bengali | Click the word |
+| Never convert a word | The word control's "Never convert" action |
+
+The never-convert list is permanent and applies to every document. It is
+exported and imported with the settings.
+
+### Modes
+
+The switcher beside the toolbar sets the editor's operating mode:
+
+- **Auto** — the detector decides. This is the default.
+- **Always Bangla** — every eligible word becomes Bengali.
+- **Always English** — nothing is converted.
+
+### Drafts
+
+The editor's text is saved to `localStorage` as you type, so a reload or a
+crash does not lose your work. The **Drafts** button (or `Ctrl+D`) opens the
+switcher, where you can list your drafts, open another one, create a new one,
+duplicate the current one, rename it, or delete it. The draft that was open
+when the editor last closed is resumed on the next visit.
+
+A draft holds the *source* text — the Latin that produced every converted
+span — not the converted Bengali. Restoring it therefore puts the editor back
+to what you typed and lets the detector run again from scratch. Storing the
+Bengali would freeze the detector's decisions into the document and make the
+next word depend on the last one's verdict.
+
+### Export
+
+The toolbar exports the document in two formats:
+
+- **`.txt`** — plain UTF-8, with a trailing newline and no byte-order mark.
+- **`.docx`** — a Word document. Bengali is a complex script, so the document
+  names the Bengali font in the *complex-script* slot (`w:cs`) rather than the
+  Latin one, sets the matching complex-script size (`w:szCs`), and marks the
+  paragraph right-to-left (`w:bidi`, `w:rtl`). Without those hints Word renders
+  the conjuncts in the wrong order.
+
+`Ctrl+S` exports a `.docx` rather than saving the page — the draft is already
+saved automatically.
+
+### Offline use
+
+The production build is a PWA: the app shell, the Bengali font and the two
+wordlists are all precached, so the editor works with no network at all. It can
+be installed from the browser.
+
+## Building
+
+```bash
+npm run build        # dist/ — the deployable app, with the service worker
+npm run build:single # dist-single/index.html — one self-contained file
+```
+
+The two builds differ in what they can be. The standard build keeps the
+wordlists as separate cacheable assets and registers a service worker, which is
+what makes the offline PWA work. The single-file build inlines everything —
+the wordlists as strings, the font as a data URI, the favicon as a data URI —
+so it can be opened straight from disk or dropped on any static host; it is not
+a PWA, because a service worker registered against a `file://` URL does nothing.
+
+The `docx` library is loaded with a dynamic import, so it is split into its own
+chunk and fetched only when a `.docx` is exported. Most visits never export one.
 
 ## Reference assets
 
@@ -75,34 +258,6 @@ make, not a file to edit.
 applies to it in a stronger form: it is the Probhat keymap itself, supplied by
 the domain expert, and **it is never modified**. A failing pair is reported,
 never patched.
-
-## How the detector decides
-
-`classify(word)` returns `{ label, confidence, scores }` where `label` is
-`english`, `probhat`, or `unsure`. It reports a score per signal so the
-reasoning is inspectable rather than a black box:
-
-| Signal | Question |
-|---|---|
-| (a) | Is the word absent from the English dictionary? |
-| (b) | Is the letter sequence implausible for English (`jjj`, `asdf`)? |
-| (c) | Does it carry a slash or another symbol mid-word? |
-| (d) | Are the capitals or punctuation in odd places? |
-| (e) | Is the converted Bengali a valid Bengali word? |
-
-Signal (e) is the strongest. If converting yields a real Bengali word while the
-English reading is not a word, it is almost certainly Probhat.
-
-Ambiguous words — `to` (টো), `na` (না), `banal` (বানাল) — are ordinary in both
-scripts, so they are resolved by **sentence context**, not in isolation. The
-context window is ±5 tokens, and a single Probhat marker anywhere in that
-window is decisive: Probhat prose is dense in hasanta slashes and interior
-capitals, whereas English prose rarely has one.
-
-A hyphen is word-internal in *both* scripts (`R-yr` → ড়-এর, and
-`well-known`), so it is never a signal on its own. A hyphenated token is
-judged by its parts instead, and when the parts genuinely do not settle it
-(`X-ray` and `M-yr` have the same shape), the sentence decides.
 
 ## Ground truth
 

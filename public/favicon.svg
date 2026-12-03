@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Probhat Editor">
+  <rect width="64" height="64" rx="13" fill="#1f2933" />
+  <g fill="none" stroke="#edf2f7" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="24" cy="32" rx="8" ry="10" />
+    <path d="M37 17v30" />
+    <path d="M24 37l13 12" />
+  </g>
+</svg>

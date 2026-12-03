@@ -28,9 +28,10 @@ import { isLineBreak, isSentenceTerminator } from './vocab';
 /**
  * How many neighbours on each side the detector considers.
  *
- * This must match the detector's own `CONTEXT_RADIUS`. It is duplicated here
- * rather than imported because the detector keeps it private; the two must
- * agree, and the editor's tests assert the window's width.
+ * This is the detector's own default, kept here so the editor can build a
+ * window of the default width without importing the detector's tuning
+ * defaults. The two must agree, and the editor's tests assert the window's
+ * width — so a change to the detector's default has to change this too.
  */
 export const CONTEXT_RADIUS = 5;
 
@@ -232,11 +233,15 @@ function applyShadow(
  * @param text The full document text.
  * @param position The offset of the word being classified.
  * @param replacements The already-converted spans and their original Latin.
+ * @param radius How many neighbours on each side to include. Defaults to
+ *   {@link CONTEXT_RADIUS}; the settings panel passes the user's chosen
+ *   radius here.
  */
 export function buildContext(
   text: string,
   position: number,
   replacements: readonly ShadowReplacement[] = [],
+  radius: number = CONTEXT_RADIUS,
 ): ContextWord[] {
   const tokens = buildSentenceTokens(text, position, replacements);
 
@@ -249,7 +254,7 @@ export function buildContext(
   if (index === -1) return [];
 
   const context: ContextWord[] = [];
-  for (let offset = -CONTEXT_RADIUS; offset <= CONTEXT_RADIUS; offset += 1) {
+  for (let offset = -radius; offset <= radius; offset += 1) {
     if (offset === 0) continue;
     const neighbour = tokens[index + offset];
     if (neighbour) context.push({ text: neighbour.text, offset });

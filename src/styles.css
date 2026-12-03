@@ -86,6 +86,37 @@ body {
 }
 
 /*
+ * The toolbar: the export buttons and the settings button, beside the mode
+ * switcher. It wraps onto its own line on a narrow screen rather than
+ * squeezing the switcher.
+ */
+.app__toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.toolbar__button {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toolbar__button:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--fg);
+}
+
+/*
  * The mode switcher is a compact segmented control: the three modes sit
  * side by side, and the active one is filled.
  */
@@ -217,4 +248,210 @@ body {
  */
 .bn {
   font-family: var(--font-bengali);
+}
+
+/*
+ * The settings drawer: a backdrop over the whole page, with the panel
+ * sliding in from the right on a wide screen and taking the full width on a
+ * narrow one.
+ */
+.settings-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+
+.settings-panel[hidden] {
+  display: none;
+}
+
+.settings-panel__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 35%);
+}
+
+.settings-panel__body {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(26rem, 100%);
+  overflow-y: auto;
+  padding: 1.25rem 1.25rem 2rem;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 15%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.settings-panel__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.settings-panel__close {
+  align-self: flex-start;
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 0.2rem 0.5rem;
+  cursor: pointer;
+}
+
+.settings-panel__close:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--fg);
+}
+
+.settings-panel__section {
+  margin: 0.9rem 0 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.settings-panel__text {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.settings-panel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  max-height: 9rem;
+  overflow-y: auto;
+}
+
+.settings-panel__list-empty {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.settings-panel__list-remove {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.15rem 0.45rem;
+  cursor: pointer;
+}
+
+.settings-panel__list-remove:hover {
+  border-color: #dc2626;
+  color: #dc2626;
+}
+
+.settings-panel__add {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.settings-panel__input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.25rem 0.45rem;
+}
+
+.settings-panel__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.settings-panel__label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.settings-panel__value {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-panel__slider {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.settings-panel__hint {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.settings-panel__button {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0.3rem 0.6rem;
+  cursor: pointer;
+}
+
+.settings-panel__button:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.settings-panel__button--danger {
+  border-color: color-mix(in srgb, #dc2626 45%, var(--border));
+  color: #dc2626;
+}
+
+.settings-panel__button--danger:hover {
+  background: color-mix(in srgb, #dc2626 10%, transparent);
+}
+
+.settings-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.settings-panel__textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  padding: 0.4rem;
+}
+
+.settings-panel__textarea[aria-invalid='true'] {
+  border-color: #dc2626;
 }

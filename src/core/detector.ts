@@ -71,6 +71,98 @@ export interface DetectorWordlists {
 }
 
 /**
+ * The knobs the Phase 6 settings panel can turn.
+ *
+ * Every value has a default, and the default is the value the Phase 5 sweep
+ * chose. Passing no tuning leaves the detector exactly as it was, so the
+ * tuning is opt-in and the defaults are the ones the evaluation measured.
+ *
+ * The tuning is read at call time rather than baked in, so a change takes
+ * effect on the very next word — the settings panel does not need to rebuild
+ * the editor or reload the dictionaries.
+ */
+export interface DetectorTuning {
+  /**
+   * The context density above which an ambiguous word is Probhat.
+   *
+   * Lower it to convert more, higher to convert less.
+   */
+  contextDensityThreshold?: number;
+  /**
+   * How much a neighbour's weight decays per token of distance.
+   *
+   * A value of 1 gives every neighbour equal weight; a smaller value makes
+   * only the close neighbours count.
+   */
+  contextDecay?: number;
+  /**
+   * How many tokens either side of the word the context window reaches.
+   */
+  contextRadius?: number;
+  /**
+   * The confidence a word must reach before it is converted.
+   *
+   * This is a floor on the detector's own confidence, so it can only ever
+   * *withhold* a conversion the detector would otherwise make.
+   */
+  minConfidence?: number;
+}
+
+/**
+ * The tuning in effect when the caller supplies none.
+ *
+ * These are the values the Phase 5 sweep selected: radius 5, decay 0.8 and
+ * a density threshold of 0.4, which kept 194 of the 195 context-only
+ * ground-truth tokens with no false conversions.
+ *
+ * The reasoning, in full:
+ *
+ * **The decay of 0.8** applies to a neighbour's weight per token of
+ * distance. A marker one token away is strong evidence; one five tokens
+ * away is much weaker, because it may belong to a different clause. 0.8
+ * keeps the falloff gentle enough that a marker four tokens away still
+ * counts for roughly half of an adjacent one.
+ *
+ * **The density threshold of 0.4** is the weighted share of the window that
+ * must be Probhat. The threshold of 0.4 was chosen by sweeping radius,
+ * decay and threshold against both corpora — the 195 hand-typed
+ * ground-truth tokens that are decided by context alone, and the mixed
+ * corpus's ambiguous tokens. At radius 5, decay 0.8 and threshold 0.4 the
+ * rule keeps 194 of those 195 tokens and produces *zero* false
+ * conversions on both corpora, where the previous "any marker in the
+ * window" rule produced five.
+ *
+ * The threshold is not 0, and that is the whole point. The old rule
+ * flipped an ambiguous word to Probhat if *any* marker appeared anywhere
+ * in the window, so a single Probhat word elsewhere in the sentence
+ * turned every ambiguous English word near it into Bengali — `name`
+ * became `নামী` in "the name of the boy", and in an English paragraph
+ * written inside a Bengali document, 13,481 of the 13,490 ambiguous
+ * English words were converted.
+ *
+ * At 0.4 the rule instead asks: is this word surrounded by Probhat? A
+ * word embedded in an English clause inside a Probhat sentence has
+ * English on both sides, and its density stays below the threshold. A
+ * word inside Probhat prose has Probhat on both sides, and its density
+ * rises above it. A density of 0.4 means "at least 40% of the weighted
+ * window is Probhat" — with a decay of 0.8 over a radius of 5, roughly
+ * two Probhat neighbours out of five, or one adjacent Probhat neighbour
+ * plus one at distance two.
+ *
+ * **The one token the rule cannot reach** is `na` in a wholly romanised
+ * Bengali sentence (`ami bangla kotha valo pari na english ektu valo`):
+ * the sentence carries no Probhat marker at all, so there is nothing for
+ * the density to measure. The old rule missed it too. Recovering it would
+ * need a signal the sentence does not contain.
+ */
+export const DEFAULT_TUNING: Required<DetectorTuning> = {
+  contextDensityThreshold: 0.4,
+  contextDecay: 0.8,
+  contextRadius: 5,
+  minConfidence: 0,
+};
+
+/**
  * A neighbouring word, together with how far away it is.
  *
  * The distance matters because the context rule weighs a marker by how
@@ -450,11 +542,14 @@ function scoreOddCapitalsPunctuation(token: string): number {
  *   tokens ("to", "a", "of") that are ordinary in both scripts. Pass
  *   `ContextWord` entries to tell the detector how far away each neighbour
  *   is; a bare `string[]` is accepted and treated as adjacent.
+ * @param tuning Optional overrides for the detector's thresholds. Omitting it
+ *   uses {@link DEFAULT_TUNING}, the values the Phase 5 sweep chose.
  */
 export function classify(
   word: string,
   lists: DetectorWordlists,
   context: DetectorContext = [],
+  tuning: DetectorTuning = {},
 ): Classification {
   const token = stripTrailingPunctuation(word);
 
@@ -526,7 +621,7 @@ export function classify(
       // The parts alone do not settle it — `X-ray` and `M-yr` have the same
       // shape, and only the sentence distinguishes them. Defer to context,
       // as the project policy requires for ambiguous words.
-      const contextual = scoreFromContext(token, context, lists);
+      const contextual = scoreFromContext(token, context, lists, tuning);
       label = contextual.label;
       confidence = contextual.confidence;
     }
@@ -545,7 +640,7 @@ export function classify(
       // The word itself says nothing, so the sentence does. This branch
       // covers every length: `na` (না) and `banal` (বানাল) are ambiguous in
       // the same way `to` (টো) is, and all three are resolved the same way.
-      const contextual = scoreFromContext(token, context, lists);
+      const contextual = scoreFromContext(token, context, lists, tuning);
       label = contextual.label;
       confidence = contextual.confidence;
     }
@@ -564,7 +659,7 @@ export function classify(
       // The project policy prefers a wrong conversion the user can undo over
       // a missed conversion, so this leans toward Probhat. The neighbouring
       // words break the tie when the token itself is ambiguous.
-      const contextual = scoreFromContext(token, context, lists);
+      const contextual = scoreFromContext(token, context, lists, tuning);
       if (contextual.label === 'probhat') {
         label = 'probhat';
         confidence = 0.55;
@@ -578,6 +673,19 @@ export function classify(
     }
   }
 
+  // The confidence floor. A Probhat verdict the detector is not sure enough
+  // about is withheld rather than acted on, which is the only way a
+  // "convert less often" setting can work: it can withhold a conversion the
+  // detector would otherwise make, but it never forces one the detector
+  // would not have made on its own.
+  //
+  // The floor applies only to the Probhat verdict. A word the detector
+  // believes is English stays English whatever the floor is.
+  const minConfidence = tuning.minConfidence ?? DEFAULT_TUNING.minConfidence;
+  if (label === 'probhat' && minConfidence > 0 && confidence < minConfidence) {
+    label = 'unsure';
+  }
+
   return { label, confidence, scores, converted, bengaliKnown, englishKnown };
 }
 
@@ -588,59 +696,9 @@ export function classify(
  * slash, an interior capital, a Probhat-only symbol key) — that is what
  * makes the word Probhat rather than English.
  *
- * The weights and the threshold below were chosen by measurement, not by
- * taste. See {@link CONTEXT_DENSITY_THRESHOLD} for the numbers and the
- * reasoning.
+ * The weights and the threshold were chosen by measurement, not by taste.
+ * See {@link DEFAULT_TUNING} for the numbers and the reasoning.
  */
-
-/**
- * The weight decay applied to a neighbour, by distance.
- *
- * A marker one token away is strong evidence; one five tokens away is much
- * weaker, because it may belong to a different clause. `0.8` keeps the
- * falloff gentle enough that a marker four tokens away still counts for
- * roughly half of an adjacent one.
- */
-const CONTEXT_DECAY = 0.8;
-
-/**
- * The context density above which an ambiguous word is treated as Probhat.
- *
- * The score is the weighted share of the window that is Probhat, so it runs
- * from 0 (no Probhat anywhere near) to 1 (the window is entirely Probhat).
- *
- * The threshold of 0.4 was chosen by sweeping radius, decay and threshold
- * against both corpora — the 195 hand-typed ground-truth tokens that are
- * decided by context alone, and the mixed corpus's ambiguous tokens. At
- * radius 5, decay 0.8 and threshold 0.4 the rule keeps 194 of those 195
- * tokens and produces *zero* false conversions on both corpora, where the
- * previous "any marker in the window" rule produced five.
- *
- * The one token the rule cannot reach is `na` in a wholly romanised
- * Bengali sentence (`ami bangla kotha valo pari na english ektu valo`):
- * the sentence carries no Probhat marker at all, so there is nothing for
- * the density to measure. The old rule missed it too. Recovering it would
- * need a signal the sentence does not contain.
- *
- * The threshold is not 0, and that is the whole point. The old rule flipped
- * an ambiguous word to Probhat if *any* marker appeared anywhere in the
- * window, so a single Probhat word elsewhere in the sentence turned every
- * ambiguous English word near it into Bengali — `name` became `নামী` in
- * "the name of the boy", and in an English paragraph written inside a
- * Bengali document, 13,481 of the 13,490 ambiguous English words were
- * converted.
- *
- * At 0.4 the rule instead asks: is this word surrounded by Probhat? A
- * word embedded in an English clause inside a Probhat sentence has English
- * on both sides, and its density stays below the threshold. A word inside
- * Probhat prose has Probhat on both sides, and its density rises above it.
- *
- * A density of 0.4 means "at least 40% of the weighted window is Probhat".
- * With a decay of 0.8 over a radius of 5, that is roughly two Probhat
- * neighbours out of five, or one adjacent Probhat neighbour plus one at
- * distance two.
- */
-const CONTEXT_DENSITY_THRESHOLD = 0.4;
 
 /**
  * Does this neighbour look like Probhat?
@@ -718,13 +776,19 @@ function neighbourIsProbhat(token: string, lists: DetectorWordlists): boolean {
  * @param token The ambiguous word.
  * @param context The neighbouring words.
  * @param lists The wordlists the detector consults.
+ * @param tuning The threshold overrides in effect.
  */
 function scoreFromContext(
   token: string,
   context: DetectorContext,
   lists: DetectorWordlists,
+  tuning: DetectorTuning = {},
 ): { label: Label; confidence: number } {
   const normalized = token.toLowerCase();
+
+  const densityThreshold =
+    tuning.contextDensityThreshold ?? DEFAULT_TUNING.contextDensityThreshold;
+  const decay = tuning.contextDecay ?? DEFAULT_TUNING.contextDecay;
 
   if (context.length === 0) {
     // No context available. A word that is a genuine English word stays
@@ -762,7 +826,7 @@ function scoreFromContext(
     const distance = Math.abs(neighbour.offset);
     if (distance === 0) continue;
 
-    const weight = Math.pow(CONTEXT_DECAY, distance - 1);
+    const weight = Math.pow(decay, distance - 1);
     totalWeight += weight;
     if (neighbourIsProbhat(neighbour.text, lists)) {
       probhatWeight += weight;
@@ -773,10 +837,10 @@ function scoreFromContext(
 
   if (totalWeight > 0) {
     const density = probhatWeight / totalWeight;
-    if (density >= CONTEXT_DENSITY_THRESHOLD) {
+    if (density >= densityThreshold) {
       // The confidence rises with the density: a word in the middle of
       // Probhat prose is a near-certainty, one on the boundary is less so.
-      const confidence = 0.6 + Math.min(0.25, (density - CONTEXT_DENSITY_THRESHOLD) * 0.5);
+      const confidence = 0.6 + Math.min(0.25, (density - densityThreshold) * 0.5);
       return { label: 'probhat', confidence };
     }
   }
@@ -989,34 +1053,28 @@ function looksBengali(converted: string): boolean {
 }
 
 /**
- * The number of neighbouring tokens on each side that are passed to
- * `classify()` as context.
- *
- * Two is too narrow: Probhat sentences place markers unevenly, so an
- * ambiguous word can sit several tokens away from the nearest marker. Five
- * covers the typical Bengali clause without letting the window span
- * unrelated sentences.
- */
-const CONTEXT_RADIUS = 5;
-
-/**
  * Classify every word in a sentence, carrying context forward.
  *
  * @param sentence The sentence to classify.
  * @param lists The wordlists to consult.
+ * @param tuning The detector knobs to apply. The context window's width is
+ *   read from here, so a settings change widens or narrows it for the whole
+ *   sentence.
  */
 export function classifySentence(
   sentence: string,
   lists: DetectorWordlists,
+  tuning: DetectorTuning = {},
 ): Classification[] {
+  const radius = tuning.contextRadius ?? DEFAULT_TUNING.contextRadius;
   const tokens = tokenize(sentence);
   return tokens.map((token, index) => {
     const context: ContextWord[] = [];
-    for (let offset = -CONTEXT_RADIUS; offset <= CONTEXT_RADIUS; offset += 1) {
+    for (let offset = -radius; offset <= radius; offset += 1) {
       if (offset === 0) continue;
       const neighbour = tokens[index + offset];
       if (neighbour) context.push({ text: neighbour, offset });
     }
-    return classify(token, lists, context);
+    return classify(token, lists, context, tuning);
   });
 }

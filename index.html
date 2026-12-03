@@ -4,6 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Probhat Auto-Detect Editor</title>
+    <meta
+      name="description"
+      content="Type on an English keyboard; words that are really Probhat Bangla are converted as you finish them."
+    />
+    <meta name="theme-color" content="#1f2933" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>
     <div class="app">
@@ -13,6 +19,7 @@
           <p class="app__status" id="status">Loading dictionaries…</p>
         </div>
         <div class="app__controls" id="controls"></div>
+        <div class="app__toolbar" id="toolbar"></div>
       </header>
       <main class="app__editor" id="editor"></main>
       <footer class="app__hint">
@@ -20,8 +27,10 @@
         converted as you finish them.
         <span class="app__keys">
           <kbd>Ctrl</kbd>+<kbd>Z</kbd> reverts the last conversion ·
-          <kbd>Alt</kbd>+<kbd>B</kbd> changes the mode · click a word for its
-          controls.
+          <kbd>Alt</kbd>+<kbd>B</kbd> changes the mode ·
+          <kbd>Ctrl</kbd>+<kbd>S</kbd> exports ·
+          <kbd>Ctrl</kbd>+<kbd>,</kbd> opens the settings · click a word for
+          its controls.
         </span>
       </footer>
     </div>

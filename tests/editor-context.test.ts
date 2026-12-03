@@ -85,17 +85,25 @@ describe('buildSentenceTokens', () => {
 describe('buildContext', () => {
   it('returns the neighbours of the token, excluding the token itself', () => {
     // The token at offset 8 is `three`. Its neighbours are the two tokens
-    // before it and the two after it.
+    // before it and the two after it, nearest first on each side.
     const text = 'one two three four five';
     const context = buildContext(text, 8);
-    expect(context).toEqual(['one', 'two', 'four', 'five']);
+    expect(context).toEqual([
+      { text: 'one', offset: -2 },
+      { text: 'two', offset: -1 },
+      { text: 'four', offset: 1 },
+      { text: 'five', offset: 2 },
+    ]);
   });
 
   it('excludes the token being classified', () => {
     const text = 'one two three';
     const context = buildContext(text, 4);
-    expect(context).not.toContain('two');
-    expect(context).toEqual(['one', 'three']);
+    expect(context.map((c) => c.text)).not.toContain('two');
+    expect(context).toEqual([
+      { text: 'one', offset: -1 },
+      { text: 'three', offset: 1 },
+    ]);
   });
 
   it('limits the window to the sentence', () => {
@@ -103,13 +111,16 @@ describe('buildContext', () => {
     // not its context.
     const text = 'far away sentences here. na and there';
     const context = buildContext(text, text.indexOf('na'));
-    expect(context).toEqual(['and', 'there']);
+    expect(context).toEqual([
+      { text: 'and', offset: 1 },
+      { text: 'there', offset: 2 },
+    ]);
   });
 
   it('does not reach across a line break', () => {
     const text = 'above the line\nna below';
     const context = buildContext(text, text.indexOf('na') + 1);
-    expect(context).toEqual(['below']);
+    expect(context).toEqual([{ text: 'below', offset: 1 }]);
   });
 
   it('never returns more than twice the radius', () => {
@@ -128,7 +139,18 @@ describe('buildContext', () => {
     // shadow text restores the Latin, which is what the marker logic needs.
     const text = 'na আমি going home';
     const context = buildContext(text, 12, [{ from: 3, to: 6, latin: 'ami' }]);
-    expect(context).toContain('ami');
-    expect(context).not.toContain('going');
+    expect(context.map((c) => c.text)).toContain('ami');
+    expect(context.map((c) => c.text)).not.toContain('going');
+  });
+
+  it('reports the distance to each neighbour', () => {
+    // The detector weighs a neighbour by how far away it is, so the offset
+    // has to survive the trip from the editor to the detector.
+    const text = 'one two three four five';
+    const context = buildContext(text, 8);
+    expect(context.map((c) => c.offset)).toEqual([-2, -1, 1, 2]);
+    for (const neighbour of context) {
+      expect(Math.abs(neighbour.offset)).toBeLessThanOrEqual(CONTEXT_RADIUS);
+    }
   });
 });

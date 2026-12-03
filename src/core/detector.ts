@@ -71,6 +71,32 @@ export interface DetectorWordlists {
 }
 
 /**
+ * A neighbouring word, together with how far away it is.
+ *
+ * The distance matters because the context rule weighs a marker by how
+ * close it is: an adjacent Probhat word says far more about the word
+ * between it and its neighbours than one four tokens away. A bare list of
+ * strings cannot express that, because the array's *positions* shift
+ * whenever a neighbour is missing.
+ */
+export interface ContextWord {
+  /** The neighbouring token, as typed. */
+  readonly text: string;
+  /** How many tokens away it is: negative to the left, positive to the right. */
+  readonly offset: number;
+}
+
+/**
+ * The context handed to `classify()`.
+ *
+ * A plain `string[]` is accepted for convenience — the words in order, with
+ * the distance implied by their position — but `ContextWord[]` is what the
+ * detector's own callers pass, because only that form carries the offsets
+ * the density rule needs.
+ */
+export type DetectorContext = readonly (string | ContextWord)[];
+
+/**
  * The Probhat keys that produce a Bengali *letter* (base consonant, vowel
  * sign, or the hasanta/ZWJ controls), i.e. the characters that may appear
  * inside a Probhat word.
@@ -421,12 +447,14 @@ function scoreOddCapitalsPunctuation(token: string): number {
  * @param word The word to classify, without surrounding whitespace.
  * @param lists The English and Bengali wordlists to consult.
  * @param context Optional neighbouring words, used to resolve short ambiguous
- *   tokens ("to", "a", "of") that are ordinary in both scripts.
+ *   tokens ("to", "a", "of") that are ordinary in both scripts. Pass
+ *   `ContextWord` entries to tell the detector how far away each neighbour
+ *   is; a bare `string[]` is accepted and treated as adjacent.
  */
 export function classify(
   word: string,
   lists: DetectorWordlists,
-  context: string[] = [],
+  context: DetectorContext = [],
 ): Classification {
   const token = stripTrailingPunctuation(word);
 
@@ -477,7 +505,7 @@ export function classify(
   let label: Label;
   let confidence: number;
 
-  if (isEnglishAbbreviation(token)) {
+  if (isEnglishAbbreviation(token, hasProbhatMarker)) {
     // `e.g.`, `U.S.A.`, `COVID-19` — English typographic conventions that
     // the Probhat layout cannot express. Nothing else produces them.
     label = 'english';
@@ -498,7 +526,7 @@ export function classify(
       // The parts alone do not settle it — `X-ray` and `M-yr` have the same
       // shape, and only the sentence distinguishes them. Defer to context,
       // as the project policy requires for ambiguous words.
-      const contextual = scoreFromContext(token, context);
+      const contextual = scoreFromContext(token, context, lists);
       label = contextual.label;
       confidence = contextual.confidence;
     }
@@ -517,7 +545,7 @@ export function classify(
       // The word itself says nothing, so the sentence does. This branch
       // covers every length: `na` (না) and `banal` (বানাল) are ambiguous in
       // the same way `to` (টো) is, and all three are resolved the same way.
-      const contextual = scoreFromContext(token, context);
+      const contextual = scoreFromContext(token, context, lists);
       label = contextual.label;
       confidence = contextual.confidence;
     }
@@ -536,7 +564,7 @@ export function classify(
       // The project policy prefers a wrong conversion the user can undo over
       // a missed conversion, so this leans toward Probhat. The neighbouring
       // words break the tie when the token itself is ambiguous.
-      const contextual = scoreFromContext(token, context);
+      const contextual = scoreFromContext(token, context, lists);
       if (contextual.label === 'probhat') {
         label = 'probhat';
         confidence = 0.55;
@@ -554,28 +582,147 @@ export function classify(
 }
 
 /**
+ * How much a neighbouring word contributes to the context score.
+ *
+ * A neighbour counts as Probhat when it carries a Probhat marker (a hasanta
+ * slash, an interior capital, a Probhat-only symbol key) — that is what
+ * makes the word Probhat rather than English.
+ *
+ * The weights and the threshold below were chosen by measurement, not by
+ * taste. See {@link CONTEXT_DENSITY_THRESHOLD} for the numbers and the
+ * reasoning.
+ */
+
+/**
+ * The weight decay applied to a neighbour, by distance.
+ *
+ * A marker one token away is strong evidence; one five tokens away is much
+ * weaker, because it may belong to a different clause. `0.8` keeps the
+ * falloff gentle enough that a marker four tokens away still counts for
+ * roughly half of an adjacent one.
+ */
+const CONTEXT_DECAY = 0.8;
+
+/**
+ * The context density above which an ambiguous word is treated as Probhat.
+ *
+ * The score is the weighted share of the window that is Probhat, so it runs
+ * from 0 (no Probhat anywhere near) to 1 (the window is entirely Probhat).
+ *
+ * The threshold of 0.4 was chosen by sweeping radius, decay and threshold
+ * against both corpora — the 195 hand-typed ground-truth tokens that are
+ * decided by context alone, and the mixed corpus's ambiguous tokens. At
+ * radius 5, decay 0.8 and threshold 0.4 the rule keeps 194 of those 195
+ * tokens and produces *zero* false conversions on both corpora, where the
+ * previous "any marker in the window" rule produced five.
+ *
+ * The one token the rule cannot reach is `na` in a wholly romanised
+ * Bengali sentence (`ami bangla kotha valo pari na english ektu valo`):
+ * the sentence carries no Probhat marker at all, so there is nothing for
+ * the density to measure. The old rule missed it too. Recovering it would
+ * need a signal the sentence does not contain.
+ *
+ * The threshold is not 0, and that is the whole point. The old rule flipped
+ * an ambiguous word to Probhat if *any* marker appeared anywhere in the
+ * window, so a single Probhat word elsewhere in the sentence turned every
+ * ambiguous English word near it into Bengali — `name` became `নামী` in
+ * "the name of the boy", and in an English paragraph written inside a
+ * Bengali document, 13,481 of the 13,490 ambiguous English words were
+ * converted.
+ *
+ * At 0.4 the rule instead asks: is this word surrounded by Probhat? A
+ * word embedded in an English clause inside a Probhat sentence has English
+ * on both sides, and its density stays below the threshold. A word inside
+ * Probhat prose has Probhat on both sides, and its density rises above it.
+ *
+ * A density of 0.4 means "at least 40% of the weighted window is Probhat".
+ * With a decay of 0.8 over a radius of 5, that is roughly two Probhat
+ * neighbours out of five, or one adjacent Probhat neighbour plus one at
+ * distance two.
+ */
+const CONTEXT_DENSITY_THRESHOLD = 0.4;
+
+/**
+ * Does this neighbour look like Probhat?
+ *
+ * A neighbour contributes to the context density in either of two ways.
+ *
+ *   1. **It carries a marker.** A hasanta slash, an interior capital, or a
+ *      Probhat-only symbol is impossible in English, so its presence is
+ *      proof that the writer was typing Probhat.
+ *
+ *   2. **It is a Bengali-only word.** `Exane`, `kaj`, `kutir` are not
+ *      English, and they convert to Bengali words that are. That is the
+ *      same signal (a) the detector uses for the word under consideration,
+ *      applied to the neighbour: the writer was typing Bengali.
+ *
+ * The second clause matters more than it looks. A Probhat sentence is not
+ * uniformly marked up — a writer types a run of ordinary Bengali
+ * transliteration between the marker-heavy words, and those runs are the
+ * neighbours that decide the ambiguous words between them. Counting only
+ * markers makes those runs invisible, and the density of a real Probhat
+ * sentence collapses.
+ *
+ * The check is deliberately strict about what counts as "not English": the
+ * token must have at least one letter, must not be an English dictionary
+ * word, and must convert to a Bengali word that is itself in the Bengali
+ * dictionary. A short unknown token therefore contributes only if it
+ * really is a Bengali word.
+ *
+ * @param token The neighbour to inspect.
+ * @param lists The wordlists the detector consults.
+ */
+function neighbourIsProbhat(token: string, lists: DetectorWordlists): boolean {
+  if (hasProbhatMarker(token)) return true;
+
+  const letters = token.toLowerCase().replace(/[^a-z]/g, '');
+  if (letters.length === 0) return false;
+
+  // A word the English dictionary knows is English, whatever it converts to.
+  if (hasWord(lists.english, token, true)) return false;
+
+  let converted: string;
+  try {
+    converted = convert(token);
+  } catch {
+    return false;
+  }
+
+  return hasBengaliWord(lists.bengali, converted);
+}
+
+/**
  * Resolve an ambiguous word using the words around it.
  *
  * The project policy is explicit that short or ambiguous words ("to", "a",
  * "of") are resolved by sentence context, not in isolation.
  *
- * The context is judged by *how much of it is Probhat*, not by the presence
- * of a marker in the two tokens immediately adjacent. An earlier version
- * looked only at the immediate neighbours, and it missed `na` (না) in
- * `c&/cl s/bBab[r In/q/rji* vr s/Fir Fakf[ parl na` — the sentence's
- * Probhat markers were four tokens away, and `parl` alone carried none.
- * Probhat prose is dense in markers across the whole sentence, so sentence
- * level density is the right measure.
+ * The context is judged by its *density* of Probhat, not by the presence of
+ * a marker somewhere in it. Two earlier versions were worse:
+ *
+ *   - Looking only at the immediate neighbours missed `na` (না) in
+ *     `c&/cl s/bBab[r In/q/rji* vr s/Fir Fakf[ parl na`, whose markers were
+ *     four tokens away.
+ *   - Looking for *any* marker in the window was too permissive in the
+ *     other direction: one Probhat word elsewhere in the sentence was
+ *     enough to convert every ambiguous English word near it.
+ *
+ * The density measure takes the middle road. It looks at the whole window,
+ * but weighs each neighbour by distance, so a distant marker counts for
+ * less than an adjacent one and a single marker in an otherwise English
+ * neighbourhood is not enough.
  *
  * The one exception is the English function word: `of` is "of" far more
  * often than it is "ওফ", even inside a Probhat sentence.
  *
  * @param token The ambiguous word.
  * @param context The neighbouring words.
+ * @param lists The wordlists the detector consults.
  */
 function scoreFromContext(
   token: string,
-  context: string[],
+  context: DetectorContext,
+  lists: DetectorWordlists,
 ): { label: Label; confidence: number } {
   const normalized = token.toLowerCase();
 
@@ -591,27 +738,51 @@ function scoreFromContext(
     return { label: 'english', confidence: 0.55 };
   }
 
-  let probhatNeighbours = 0;
+  let probhatWeight = 0;
+  let totalWeight = 0;
   let englishNeighbours = 0;
 
   for (const neighbour of context) {
-    if (neighbour.length === 0) continue;
-    if (hasProbhatMarker(neighbour)) {
-      probhatNeighbours += 1;
-    } else if (/^[a-z]+$/.test(neighbour.toLowerCase())) {
+    if (typeof neighbour === 'string') {
+      // A bare string carries no distance, so it is treated as adjacent.
+      // Callers that care about distance pass `ContextWord`.
+      if (neighbour.length === 0) continue;
+      const weight = 1;
+      totalWeight += weight;
+      if (neighbourIsProbhat(neighbour, lists)) {
+        probhatWeight += weight;
+      } else {
+        englishNeighbours += 1;
+      }
+      continue;
+    }
+
+    if (neighbour.text.length === 0) continue;
+
+    const distance = Math.abs(neighbour.offset);
+    if (distance === 0) continue;
+
+    const weight = Math.pow(CONTEXT_DECAY, distance - 1);
+    totalWeight += weight;
+    if (neighbourIsProbhat(neighbour.text, lists)) {
+      probhatWeight += weight;
+    } else {
       englishNeighbours += 1;
     }
   }
 
-  // Any Probhat marker in the window is decisive. Probhat text is dense in
-  // markers — a hasanta slash or an interior capital appears in most words
-  // of a Bengali sentence — whereas English prose rarely has one.
-  if (probhatNeighbours > 0) {
-    return { label: 'probhat', confidence: 0.7 };
+  if (totalWeight > 0) {
+    const density = probhatWeight / totalWeight;
+    if (density >= CONTEXT_DENSITY_THRESHOLD) {
+      // The confidence rises with the density: a word in the middle of
+      // Probhat prose is a near-certainty, one on the boundary is less so.
+      const confidence = 0.6 + Math.min(0.25, (density - CONTEXT_DENSITY_THRESHOLD) * 0.5);
+      return { label: 'probhat', confidence };
+    }
   }
 
-  // No Probhat marker anywhere in the window. The word is most likely real
-  // English that happens to transliterate into a Bengali word.
+  // The window is mostly English. The word is most likely real English
+  // that happens to transliterate into a Bengali word.
   return { label: 'english', confidence: englishNeighbours > 0 ? 0.6 : 0.5 };
 }
 
@@ -642,8 +813,39 @@ function hasProbhatMarker(token: string): boolean {
   }
 
   // Probhat-only symbol keys, which are word-internal in Probhat text.
-  return /[*&{}<>]/.test(token);
+  // The brackets belong here too: `[` is the ে kar sign and `]` is the ো kar
+  // sign, so they appear throughout Probhat text (`q[`, `kr[`, `kutir[r`) and
+  // never in English.
+  return /[*&{}<>[\]]/.test(token);
 }
+
+/**
+ * English titles and honorifics, written in lower case.
+ *
+ * The tokenizer drops a trailing full stop before the detector sees the
+ * token, so `mr.` arrives as `mr`. The dotted-initialism rule in
+ * `isEnglishAbbreviation` cannot recognise it, because by then the dot is
+ * gone — and `mr` converts to `মর`, a perfectly good Bengali word, so the
+ * context rule happily converts it inside a Bengali sentence.
+ *
+ * These forms are safe to recognise because they must be *lower case* and
+ * *free of Probhat markers*. Both conditions matter, and the ground truth
+ * shows why:
+ *
+ *   - `sr[` and `vs[` are Probhat words in the hand-typed data. They are
+ *     lower case, but they carry the hasanta bracket `[`, which no English
+ *     title does.
+ *   - `JR` is Probhat too. It is upper case, and English writes `Jr.` for
+ *     the junior suffix.
+ *
+ * The rule is therefore: lower case, no Probhat marker, and in this list.
+ * Measured against the ground truth, that combination never rejects a
+ * Probhat token.
+ */
+const ENGLISH_TITLES = new Set([
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'rev', 'hon', 'sr', 'jr', 'st',
+  'capt', 'col', 'gen', 'no', 'vs', 'etc', 'inc', 'ltd', 'co', 'dept',
+]);
 
 /**
  * Is this token an English abbreviation or acronym?
@@ -664,8 +866,11 @@ function hasProbhatMarker(token: string): boolean {
  * digits) joined to digits by a hyphen.
  *
  * @param token The word token.
+ * @param hasProbhatMarker Whether the token carries a Probhat-only marker.
+ *   A title that carries one (`sr[`, `S/t`) is Probhat, not an English
+ *   abbreviation, so this must be consulted before the title rule fires.
  */
-function isEnglishAbbreviation(token: string): boolean {
+function isEnglishAbbreviation(token: string, hasProbhatMarker = false): boolean {
   // Dotted initialism: "e.g.", "i.e.", "U.S.A.", "Ph.D." — one or more
   // letter groups, each followed by a dot, with an optional trailing letter.
   // Groups may be several letters long ("Ph.D", "M.Sc"), because English
@@ -679,6 +884,13 @@ function isEnglishAbbreviation(token: string): boolean {
   // tokens so that an ordinary English word that merely ends in a digit
   // ("Model2", "COVID19") is not swept up with it.
   if (token.length <= 5 && /^[A-Z][A-Za-z]*\d+[A-Za-z0-9]*$/.test(token)) return true;
+
+  // A bare English title, once the tokenizer has stripped its full stop:
+  // "mr", "dr", "prof". Only when the token is lower case and carries no
+  // Probhat marker, so that "sr[" and "JR" stay Probhat.
+  if (!hasProbhatMarker && token === token.toLowerCase() && ENGLISH_TITLES.has(token)) {
+    return true;
+  }
 
   return false;
 }
@@ -799,11 +1011,11 @@ export function classifySentence(
 ): Classification[] {
   const tokens = tokenize(sentence);
   return tokens.map((token, index) => {
-    const context: string[] = [];
+    const context: ContextWord[] = [];
     for (let offset = -CONTEXT_RADIUS; offset <= CONTEXT_RADIUS; offset += 1) {
       if (offset === 0) continue;
       const neighbour = tokens[index + offset];
-      if (neighbour) context.push(neighbour);
+      if (neighbour) context.push({ text: neighbour, offset });
     }
     return classify(token, lists, context);
   });

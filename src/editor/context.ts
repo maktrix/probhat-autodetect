@@ -22,7 +22,7 @@
  *      own context, and the detector's own `classifySentence()` skips it.
  */
 
-import { tokenize } from '../core/detector';
+import { tokenize, type ContextWord } from '../core/detector';
 import { isLineBreak, isSentenceTerminator } from './vocab';
 
 /**
@@ -217,8 +217,17 @@ function applyShadow(
 /**
  * Build the detector's context array for the word at `position`.
  *
- * The result is the neighbouring tokens, in order, within ±{@link CONTEXT_RADIUS}
- * tokens of the token containing `position`. The token itself is excluded.
+ * The result is the neighbouring tokens, within ±{@link CONTEXT_RADIUS} tokens
+ * of the token containing `position`. The token itself is excluded.
+ *
+ * The neighbours come out ordered by distance — the furthest on the left
+ * first, then the nearest on each side — because the window is walked from
+ * the left edge inwards. The detector does not rely on the order: it weighs
+ * each neighbour by its own offset.
+ *
+ * Each neighbour carries its distance, because the detector's density rule
+ * weighs a marker by how close it is: an adjacent Probhat word says far
+ * more than one five tokens away.
  *
  * @param text The full document text.
  * @param position The offset of the word being classified.
@@ -228,7 +237,7 @@ export function buildContext(
   text: string,
   position: number,
   replacements: readonly ShadowReplacement[] = [],
-): string[] {
+): ContextWord[] {
   const tokens = buildSentenceTokens(text, position, replacements);
 
   // The token containing the position. A caret exactly on a token boundary
@@ -239,11 +248,11 @@ export function buildContext(
   }
   if (index === -1) return [];
 
-  const context: string[] = [];
+  const context: ContextWord[] = [];
   for (let offset = -CONTEXT_RADIUS; offset <= CONTEXT_RADIUS; offset += 1) {
     if (offset === 0) continue;
     const neighbour = tokens[index + offset];
-    if (neighbour) context.push(neighbour.text);
+    if (neighbour) context.push({ text: neighbour.text, offset });
   }
 
   return context;

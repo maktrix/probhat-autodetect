@@ -10,7 +10,12 @@
  * transaction code.
  */
 
-import { classify, type Classification, type DetectorWordlists } from '../core/detector';
+import {
+  classify,
+  type Classification,
+  type DetectorContext,
+  type DetectorWordlists,
+} from '../core/detector';
 import { containsBengali } from './vocab';
 import { isProtected, type ProtectedRange } from './protected';
 import { overlapsProtected } from './protected';
@@ -75,7 +80,7 @@ export interface DecisionContext {
  */
 export function decideConversion(
   word: string,
-  context: string[],
+  context: DetectorContext,
   lists: DetectorWordlists,
   mode: EditorMode = 'auto',
   extras: DecisionContext = {},

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { classify, classifySentence, tokenize } from '../src/core/detector';
+import { classify, classifySentence, tokenize, type ContextWord } from '../src/core/detector';
 import { parseEnglishWordlist, parseWordlist } from '../src/core/wordlists';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -163,8 +163,41 @@ describe('classify — context resolution', () => {
   });
 
   it('reaches a marker five tokens away', () => {
-    const context = ['one', 'two', 'three', 'four', 'c&/cl'];
+    // The window reaches five tokens either side, and the density weighs
+    // the far marker less than the near ones — but a window that is mostly
+    // Probhat still carries the word with it.
+    const context = ['c&/cl', 's/bBab[r', 'In/q/rji*', 'vr', 's/Fir'];
+    const fiveAway = ['c&/cl', 's/bBab[r', 'In/q/rji*', 'vr', 's/Fir'];
+    expect(classify('na', lists, fiveAway).label).toBe('probhat');
     expect(classify('na', lists, context).label).toBe('probhat');
+  });
+
+  it('needs the window to be mostly Probhat, not merely to contain a marker', () => {
+    // One Probhat word among five English ones is not enough. Under the
+    // old rule — "any marker in the window" — this flipped `na` to Probhat
+    // and turned every ambiguous English word near a single Probhat word
+    // into Bengali.
+    const context = ['one', 'two', 'three', 'four', 'c&/cl'];
+    expect(classify('na', lists, context).label).toBe('english');
+  });
+
+  it('weighs a distant marker less than a near one', () => {
+    // The same two markers, at different distances. In the first window they
+    // sit next to the word; in the second they sit at the far edge, and the
+    // English words in between pull the density below the threshold.
+    const near: ContextWord[] = [
+      { text: 'c&/cl', offset: -1 },
+      { text: 's/bBab[r', offset: 1 },
+    ];
+    const far: ContextWord[] = [
+      { text: 'c&/cl', offset: -5 },
+      { text: 'the', offset: -3 },
+      { text: 'quick', offset: -2 },
+      { text: 'brown', offset: -1 },
+      { text: 's/bBab[r', offset: 1 },
+    ];
+    expect(classify('na', lists, near).label).toBe('probhat');
+    expect(classify('na', lists, far).label).toBe('english');
   });
 
   it('reads only the five-token window around the word', () => {

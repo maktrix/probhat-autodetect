@@ -157,6 +157,64 @@ const COMMON_SHORT_ENGLISH = new Set([
 ]);
 
 /**
+ * Does the dot at `index` join the two sides of a word?
+ *
+ * A dot is a word separator in both scripts, but English writes dotted
+ * initialisms (`e.g.`, `U.S.A.`, `Ph.D.`) and host names (`example.com`),
+ * where the dot belongs *inside* the word. The rule has two cases:
+ *
+ *   - The dot sits between two word characters, with an alphanumeric on the
+ *     left and a letter on the right. That covers both `e.g` and `example.com`.
+ *   - The dot ends the text (or a non-word character) and the word so far
+ *     is an initialism — one or more `letter + dot` groups, optionally
+ *     ending in a bare letter (`Ph.D`). That covers `e.g.`, `U.S.A.`, `Ph.D.`.
+ *
+ * A dot that ends an ordinary word is a full stop, and ends the word.
+ *
+ * This is the single source of truth for the dot rule. The tokenizer uses
+ * it, and so does the editor's word scan, so the two can never disagree —
+ * the disagreement that split `e.g.` into `e` and `g` and left the detector
+ * reading a bare `g` as the Bengali consonant গ.
+ *
+ * @param text The full text the dot sits in.
+ * @param index The offset of the dot.
+ */
+export function dotJoinsWord(text: string, index: number): boolean {
+  const previous = text[index - 1];
+  const next = text[index + 1];
+
+  // An internal dot: `e.g`, `example.com`.
+  if (
+    previous !== undefined &&
+    next !== undefined &&
+    /[A-Za-z0-9]/.test(previous) &&
+    /[A-Za-z]/.test(next)
+  ) {
+    return true;
+  }
+
+  // A dot that ends a dotted initialism: `e.g.`, `U.S.A.`, `Ph.D.`.
+  if (
+    previous !== undefined &&
+    /[A-Za-z]/.test(previous) &&
+    (next === undefined || !/[A-Za-z0-9]/.test(next))
+  ) {
+    // The word so far must be an initialism: one or more short letter groups
+    // each followed by a dot, optionally ending in a bare letter (`Ph.D`).
+    //
+    // The groups are short on purpose. `e.g.` and `U.S.A.` have one- or
+    // two-letter groups; `Ph.D.` has a two-letter group. An ordinary word
+    // like `word.` has one long group and no dot, so it fails the pattern
+    // and the full stop ends the sentence.
+    let start = index - 1;
+    while (start > 0 && /[A-Za-z.]/.test(text[start - 1] ?? '')) start -= 1;
+    return /^([A-Za-z]{1,2}\.)+[A-Za-z]?$/.test(text.slice(start, index));
+  }
+
+  return false;
+}
+
+/**
  * Split text into word tokens, dropping separators.
  *
  * A token keeps every Probhat letter-key character and drops trailing
@@ -186,22 +244,9 @@ export function tokenize(text: string): string[] {
     const char = chars[i]!;
 
     if (char === '.') {
-      // An internal dot joins the two sides of an initialism.
-      const previous = current[current.length - 1];
-      const next = chars[i + 1];
-      if (previous && next && /[A-Za-z0-9]/.test(previous) && /[A-Za-z]/.test(next)) {
+      if (dotJoinsWord(text, i)) {
         current += char;
         continue;
-      }
-      // A dot that ends a dotted initialism: `e.g.`, `U.S.A.`, `Ph.D.`. The
-      // dot belongs to the abbreviation, not to the sentence, so it stays.
-      // The word so far must be an initialism: one or more `letter + dot`
-      // groups, optionally ending in a bare letter (`Ph.D`).
-      if (previous && /[A-Za-z]/.test(previous) && (!next || !/[A-Za-z0-9]/.test(next))) {
-        if (/^([A-Za-z]\.)+[A-Za-z]?$/.test(current)) {
-          current += char;
-          continue;
-        }
       }
       flush();
       continue;
@@ -216,6 +261,36 @@ export function tokenize(text: string): string[] {
   flush();
 
   return tokens;
+}
+
+/**
+ * Is this character a boundary between two words?
+ *
+ * This is the single source of truth for word boundaries. The tokenizer uses
+ * it, and the editor uses it, so the editor can never disagree with the
+ * detector about where a word ends — the class of bug the hyphen rule was.
+ *
+ * The hyphen is a boundary in neither script, so it is not here. Neither are
+ * the Probhat symbol keys (`/`, `[`, `]`, `*`, `&`, …), which are word-internal
+ * in Probhat text: `g/ram[r` is one word.
+ *
+ * @param char The character to test.
+ */
+export function isWordBoundary(char: string): boolean {
+  return WORD_SEPARATORS.has(char);
+}
+
+/**
+ * Is this character part of a word?
+ *
+ * The inverse of {@link isWordBoundary}, stated separately because "not a
+ * boundary" and "may appear in a word" are the same thing only where the
+ * alphabet is closed. The editor needs the positive form.
+ *
+ * @param char The character to test.
+ */
+export function isWordCharacter(char: string): boolean {
+  return !WORD_SEPARATORS.has(char);
 }
 
 /**

@@ -221,12 +221,24 @@ npm run build        # dist/ — the deployable app, with the service worker
 npm run build:single # dist-single/index.html — one self-contained file
 ```
 
-The two builds differ in what they can be. The standard build keeps the
-wordlists as separate cacheable assets and registers a service worker, which is
-what makes the offline PWA work. The single-file build inlines everything —
-the wordlists as strings, the font as a data URI, the favicon as a data URI —
-so it can be opened straight from disk or dropped on any static host; it is not
-a PWA, because a service worker registered against a `file://` URL does nothing.
+The two builds differ in what they can be:
+
+- **`dist/` — the PWA build.** The app shell, the Bengali font and the two
+  wordlists are emitted as separate assets, and a service worker is registered
+  to **precache** them. That precache is what makes the editor work with no
+  network at all, and it is what lets the browser offer to install the editor.
+  It needs a web server to be served from — that is where it is deployed.
+- **`dist-single/index.html` — the standalone build.** Everything is
+  **bundled and inlined** into the one file: the wordlists as strings, the font
+  as a data URI, the favicon as a data URI, the script and styles inline. The
+  result is self-contained, so it can be opened straight from disk
+  (`file://`), emailed, or dropped on any static host. It is deliberately **not
+  a PWA**: a service worker registered against a `file://` URL does nothing, so
+  there is no precache and no installability — the assets are already in the
+  file.
+
+Both builds contain the same editor and the same wordlists; only the packaging
+differs.
 
 The `docx` library is loaded with a dynamic import, so it is split into its own
 chunk and fetched only when a `.docx` is exported. Most visits never export one.

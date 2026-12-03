@@ -1,0 +1,107 @@
+:root {
+  /*
+   * The Bengali stack ends with the system fonts that ship with Bengali
+   * support on Windows (Nirmala UI) and macOS (Bangla MN), so a failed font
+   * load degrades to a readable rendering rather than tofu boxes.
+   */
+  --font-bengali: 'Noto Sans Bengali', 'Noto Sans Bengali UI', 'SolaimanLipi',
+    'Kalpurush', 'Vrinda', 'Bangla MN', 'Nirmala UI', system-ui, sans-serif;
+  --font-ui: 'Noto Sans Bengali', system-ui, -apple-system, 'Segoe UI', Roboto,
+    sans-serif;
+
+  --bg: #ffffff;
+  --fg: #1a1a1a;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --accent: #0369a1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111827;
+    --fg: #e5e7eb;
+    --muted: #9ca3af;
+    --border: #1f2937;
+    --accent: #38bdf8;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-ui);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 2rem;
+  gap: 1rem;
+}
+
+.app__bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.75rem;
+}
+
+.app__title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.app__status {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: right;
+}
+
+.app__editor {
+  flex: 1;
+  min-height: 12rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.app__editor .cm-editor {
+  height: 100%;
+}
+
+.app__editor .cm-focused {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.app__hint {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/*
+ * Bengali runs get the Bengali font explicitly, so the Latin text keeps the
+ * UI font and the two do not fight over metrics. The class is applied to the
+ * converted span by the editor.
+ */
+.bn {
+  font-family: var(--font-bengali);
+}

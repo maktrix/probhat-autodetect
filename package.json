@@ -3,20 +3,38 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Probhat Auto-Detect Editor — converter core and detector",
+  "description": "Probhat Auto-Detect Editor — converter core, detector, and web editor",
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
     "eval": "vite-node tests/detector.eval.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dev": "vite",
+    "build": "vite build",
+    "build:single": "vite build --mode single-file",
+    "preview": "vite preview"
   },
   "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "^1.2.5",
     "@types/node": "^26.6.11",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "jsdom": "^31.0.1",
     "typescript": "^5.9.2",
+    "vite": "^8.4.1",
     "vite-node": "^5.3.0",
+    "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^5.1.2"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-bengali": "^5.3.0"
   }
 }

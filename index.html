@@ -19,15 +19,34 @@
           <p class="app__status" id="status">Loading dictionaries…</p>
         </div>
         <div class="app__controls" id="controls"></div>
-        <div class="app__toolbar" id="toolbar"></div>
       </header>
+
+      <div class="app__toolbar" id="toolbar"></div>
+
       <main class="app__editor" id="editor"></main>
+
+      <footer class="app__statusbar" id="statusbar">
+        <span class="statusbar__item statusbar__item--mode">
+          <span class="statusbar__label">Mode</span>
+          <span class="statusbar__value statusbar__value--mode" id="status-mode"></span>
+        </span>
+        <span class="statusbar__item statusbar__item--counts">
+          <span class="statusbar__label">Length</span>
+          <span class="statusbar__value" id="status-counts"></span>
+        </span>
+        <span class="statusbar__item statusbar__item--draft">
+          <span class="statusbar__label">Draft</span>
+          <span class="statusbar__value" id="status-draft"></span>
+        </span>
+      </footer>
+
       <footer class="app__hint">
         Type on an English keyboard. Words that are really Probhat Bangla are
         converted as you finish them.
         <span class="app__keys">
           <kbd>Ctrl</kbd>+<kbd>Z</kbd> reverts the last conversion ·
           <kbd>Alt</kbd>+<kbd>B</kbd> changes the mode ·
+          <kbd>Ctrl</kbd>+<kbd>B</kbd> bolds ·
           <kbd>Ctrl</kbd>+<kbd>S</kbd> exports ·
           <kbd>Ctrl</kbd>+<kbd>,</kbd> opens the settings · click a word for
           its controls.

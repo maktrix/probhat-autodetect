@@ -3,26 +3,49 @@
    * The Bengali stack ends with the system fonts that ship with Bengali
    * support on Windows (Nirmala UI) and macOS (Bangla MN), so a failed font
    * load degrades to a readable rendering rather than tofu boxes.
+   *
+   * The Bengali face is scoped to Bengali *content* — the `.bn` class the
+   * editor puts on a converted span, and the writing surface's own Bengali
+   * runs. The chrome around it uses the UI stack, so the toolbar and the
+   * status bar keep Latin metrics and the page does not look like a single
+   * long Bengali paragraph.
    */
   --font-bengali: 'Noto Sans Bengali', 'Noto Sans Bengali UI', 'SolaimanLipi',
     'Kalpurush', 'Vrinda', 'Bangla MN', 'Nirmala UI', system-ui, sans-serif;
   --font-ui: 'Noto Sans Bengali', system-ui, -apple-system, 'Segoe UI', Roboto,
     sans-serif;
+  --font-text: 'Charter', 'Iowan Old Style', 'Palatino Linotype', Palatino,
+    Georgia, 'Times New Roman', serif;
 
-  --bg: #ffffff;
-  --fg: #1a1a1a;
-  --muted: #6b7280;
-  --border: #e5e7eb;
-  --accent: #0369a1;
+  /*
+   * The page is a desk; the writing surface is a sheet of paper on it.
+   * The desk is a cool grey and the sheet is warm white, so the boundary
+   * between the two reads without needing a heavy border.
+   */
+  --desk: #eceff3;
+  --sheet: #ffffff;
+  --fg: #1c2128;
+  --muted: #626c77;
+  --faint: #8b949e;
+  --border: #d3dae1;
+  --rule: #e6ebf0;
+  --accent: #0f6d8f;
+  --accent-soft: #e2f1f6;
+  --press: #f0f4f7;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111827;
-    --fg: #e5e7eb;
-    --muted: #9ca3af;
-    --border: #1f2937;
-    --accent: #38bdf8;
+    --desk: #14181d;
+    --sheet: #1c2229;
+    --fg: #e2e7ec;
+    --muted: #98a2ae;
+    --faint: #6e7781;
+    --border: #2b333c;
+    --rule: #262d35;
+    --accent: #5cb8d6;
+    --accent-soft: #1b2f38;
+    --press: #232b33;
   }
 }
 
@@ -37,7 +60,7 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background: var(--desk);
   color: var(--fg);
   font-family: var(--font-ui);
 }
@@ -46,10 +69,10 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
-  max-width: 52rem;
+  max-width: 62rem;
   margin: 0 auto;
-  padding: 1.5rem 1.25rem 2rem;
-  gap: 1rem;
+  padding: 1.1rem 1.25rem 1rem;
+  gap: 0.6rem;
 }
 
 .app__bar {
@@ -57,28 +80,27 @@ body {
   align-items: baseline;
   justify-content: space-between;
   gap: 1rem;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.75rem;
 }
 
 .app__identity {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.1rem;
   min-width: 0;
 }
 
 .app__title {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 1rem;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
 
 .app__status {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--muted);
+  min-height: 1.1em;
 }
 
 .app__controls {
@@ -86,34 +108,114 @@ body {
 }
 
 /*
- * The toolbar: the export buttons and the settings button, beside the mode
- * switcher. It wraps onto its own line on a narrow screen rather than
- * squeezing the switcher.
+ * The toolbar: the formatting controls and the document actions, laid out
+ * as groups rather than as one undifferentiated row of buttons.
+ *
+ * A group is separated from its neighbour by a hairline rule, the way a
+ * word processor separates the block controls from the character controls.
+ * The rule is a structural device — it says "these two groups do different
+ * kinds of thing" — rather than a decoration.
  */
 .app__toolbar {
   display: flex;
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.35rem 0.7rem;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--sheet);
+}
+
+.toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+/*
+ * The rule between two groups. It is drawn as a border rather than as a
+ * separate element, so it collapses cleanly when the toolbar wraps.
+ */
+.toolbar__group + .toolbar__group {
+  padding-left: 0.7rem;
+  border-left: 1px solid var(--rule);
 }
 
 .toolbar__button {
   appearance: none;
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
+  border: 1px solid transparent;
+  border-radius: 0.3rem;
   background: transparent;
   color: var(--muted);
   font: inherit;
   font-size: 0.75rem;
-  padding: 0.25rem 0.6rem;
+  padding: 0.25rem 0.55rem;
   cursor: pointer;
   white-space: nowrap;
 }
 
 .toolbar__button:hover {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  background: var(--press);
   color: var(--fg);
+}
+
+/*
+ * The formatting toolbar's own buttons. The block buttons are named, and
+ * the inline buttons carry the marks themselves — a bold B and an italic I
+ * are the marks a reader already knows.
+ */
+.format-toolbar {
+  display: contents;
+}
+
+.format-toolbar__group {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.format-toolbar__button {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 0.3rem;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.format-toolbar__button:hover {
+  background: var(--press);
+  color: var(--fg);
+}
+
+.format-toolbar__button--active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.format-toolbar__button--inline {
+  min-width: 1.85rem;
+  font-weight: 700;
+}
+
+.format-toolbar__button--inline.format-toolbar__button--active {
+  font-style: normal;
+}
+
+.format-toolbar__button--inline[data-inline='bold'] {
+  font-weight: 800;
+}
+
+.format-toolbar__button--inline[data-inline='italic'] {
+  font-style: italic;
 }
 
 /*
@@ -123,7 +225,7 @@ body {
 .mode-switcher {
   display: inline-flex;
   border: 1px solid var(--border);
-  border-radius: 0.4rem;
+  border-radius: 0.3rem;
   overflow: hidden;
 }
 
@@ -135,7 +237,7 @@ body {
   color: var(--muted);
   font: inherit;
   font-size: 0.75rem;
-  padding: 0.25rem 0.6rem;
+  padding: 0.25rem 0.55rem;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -145,7 +247,7 @@ body {
 }
 
 .mode-switcher__button:hover {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  background: var(--press);
   color: var(--fg);
 }
 
@@ -159,12 +261,23 @@ body {
   color: #ffffff;
 }
 
+/*
+ * The writing surface.
+ *
+ * The editor sits on a sheet of paper: a warm white card with a shadow, so
+ * the document reads as a page on a desk rather than as a panel in a web
+ * app. The sheet carries the whole measure — the text is set to a
+ * comfortable reading width inside it, so the writing column is narrower
+ * than the sheet on a wide screen.
+ */
 .app__editor {
   position: relative;
   flex: 1;
-  min-height: 12rem;
+  min-height: 14rem;
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  border-radius: 0.3rem;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 5%);
   overflow: hidden;
 }
 
@@ -172,27 +285,80 @@ body {
   height: 100%;
 }
 
+.app__editor .cm-content {
+  padding: 1.6rem 0;
+}
+
+.app__editor .cm-line {
+  padding: 0 2.25rem;
+}
+
 .app__editor .cm-focused {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
+/*
+ * The status bar: the conversion mode, the document's size, and the draft
+ * that is open.
+ *
+ * It is a strip of quiet facts, so the type is small and the separators
+ * are hairlines rather than the middot that every template reaches for.
+ */
+.app__statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.statusbar__item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0 0.7rem;
+  white-space: nowrap;
+}
+
+.statusbar__item:first-child {
+  padding-left: 0;
+}
+
+.statusbar__item + .statusbar__item {
+  border-left: 1px solid var(--border);
+}
+
+.statusbar__label {
+  color: var(--faint);
+}
+
+.statusbar__value {
+  color: var(--fg);
+}
+
+.statusbar__value--mode {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .app__hint {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--muted);
 }
 
 .app__keys {
   display: block;
-  margin-top: 0.25rem;
+  margin-top: 0.2rem;
 }
 
 .app__keys kbd {
   border: 1px solid var(--border);
-  border-radius: 0.25rem;
+  border-radius: 0.2rem;
   padding: 0 0.25rem;
   font-family: var(--font-ui);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
 }
 
 /*

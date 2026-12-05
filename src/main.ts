@@ -15,22 +15,36 @@ import { emptyWordlists, loadWordlists } from './editor/wordlists';
 import { createModeSwitcher } from './editor/modeswitcher';
 import { createSettingsPanel } from './editor/settingspanel';
 import { loadSettings } from './editor/settings';
-import { loadDraftStore, toSourceText } from './editor/drafts';
+import { loadDraftStore, toSourceFormats, toSourceText } from './editor/drafts';
 import { createDraftSwitcher } from './editor/draftswitcher';
+import { createFormattingToolbar, type FormattingToolbar } from './editor/formattingtoolbar';
+import type { BlockFormat, InlineFormat } from './editor/formatting';
+import { emptyFormats } from './editor/formatting';
 import {
   EXPORT_MIME_TYPES,
   exportFileName,
   exportText,
   type ExportFormat,
 } from './editor/export';
-import type { EditorMode } from './editor/modes';
+import { MODE_LABELS, type EditorMode } from './editor/modes';
 
 const editorElement = document.querySelector<HTMLElement>('#editor');
 const statusElement = document.querySelector<HTMLElement>('#status');
 const controlsElement = document.querySelector<HTMLElement>('#controls');
 const toolbarElement = document.querySelector<HTMLElement>('#toolbar');
+const statusModeElement = document.querySelector<HTMLElement>('#status-mode');
+const statusCountsElement = document.querySelector<HTMLElement>('#status-counts');
+const statusDraftElement = document.querySelector<HTMLElement>('#status-draft');
 
-if (!editorElement || !statusElement || !controlsElement || !toolbarElement) {
+if (
+  !editorElement ||
+  !statusElement ||
+  !controlsElement ||
+  !toolbarElement ||
+  !statusModeElement ||
+  !statusCountsElement ||
+  !statusDraftElement
+) {
   throw new Error('The editor shell is missing its mount points.');
 }
 
@@ -43,6 +57,9 @@ const editorMount = editorElement;
 const status = statusElement;
 const controls = controlsElement;
 const toolbar = toolbarElement;
+const statusMode = statusModeElement;
+const statusCounts = statusCountsElement;
+const statusDraft = statusDraftElement;
 
 /**
  * The settings are loaded from `localStorage` before the editor is created,
@@ -68,6 +85,16 @@ const drafts = loadDraftStore(window.localStorage);
  */
 let mode: EditorMode = 'auto';
 
+/**
+ * The formatting toolbar.
+ *
+ * It is created after the editor, but the editor's `onChange` may fire
+ * before that, so the variable is declared here and assigned below. The
+ * status bar does not depend on the toolbar, so a refresh before the
+ * toolbar exists is still correct.
+ */
+let formattingToolbar: FormattingToolbar | undefined;
+
 const editor = createEditor(editorMount, {
   lists: emptyWordlists(),
   mode,
@@ -84,6 +111,7 @@ const editor = createEditor(editorMount, {
     mode = next;
     modeSwitcher.setMode(next);
     status.textContent = modeNote(next);
+    refreshStatus();
   },
   onIgnoreChange: (word, ignored) => {
     status.textContent = ignored
@@ -91,6 +119,9 @@ const editor = createEditor(editorMount, {
       : `“${word}” may be converted again.`;
     // Persist at once, so the list survives a crash as well as a clean exit.
     settings.save();
+  },
+  onChange: () => {
+    refreshStatus();
   },
 });
 
@@ -134,6 +165,38 @@ const settingsPanel = createSettingsPanel(document.body, settings, {
 
 // --- The toolbar ----------------------------------------------------------
 
+/**
+ * The toolbar is three groups: the formatting controls, the document
+ * actions, and the file actions. They are separated by a hairline rule, so
+ * the eye reads them as three different kinds of thing rather than as one
+ * row of eleven buttons.
+ */
+const formatGroup = toolbarGroup('Formatting');
+const documentGroup = toolbarGroup('Document');
+const fileGroup = toolbarGroup('File');
+
+/**
+ * The formatting toolbar.
+ *
+ * It asks the editor what the selection carries and tells the editor what
+ * the user asked for; it keeps no state of its own.
+ */
+formattingToolbar = createFormattingToolbar(formatGroup, {
+  blockFormat: () => editor.formats.blockAt(editor.view.state.selection.main.from),
+  hasInline: (format: InlineFormat) => {
+    const selection = editor.view.state.selection.main;
+    return editor.formats.coversInline(selection.from, selection.to, format);
+  },
+  onBlock: (format: BlockFormat) => {
+    editor.applyBlockFormat(format);
+    scheduleDraftSave();
+  },
+  onInline: (format: InlineFormat) => {
+    editor.toggleInlineFormat(format);
+    scheduleDraftSave();
+  },
+});
+
 const settingsButton = toolbarButton('Settings', 'settings-panel__open');
 settingsButton.addEventListener('click', () => {
   if (settingsPanel.visible) settingsPanel.close();
@@ -151,15 +214,15 @@ txtButton.addEventListener('click', () => {
   void runExport('txt');
 });
 
-const docxButton = toolbarButton('Export .docx', 'toolbar__export-docx');
-docxButton.addEventListener('click', () => {
-  void runExport('docx');
+const odtButton = toolbarButton('Export .odt', 'toolbar__export-odt');
+odtButton.addEventListener('click', () => {
+  void runExport('odt');
 });
 
-toolbar.appendChild(txtButton);
-toolbar.appendChild(docxButton);
-toolbar.appendChild(draftsButton);
-toolbar.appendChild(settingsButton);
+documentGroup.appendChild(draftsButton);
+documentGroup.appendChild(settingsButton);
+fileGroup.appendChild(txtButton);
+fileGroup.appendChild(odtButton);
 
 // --- The drafts -----------------------------------------------------------
 
@@ -169,16 +232,19 @@ toolbar.appendChild(settingsButton);
  * The draft is the *source* text — the Latin that produced every converted
  * span — so restoring it puts the editor back to what the user typed and
  * lets the detector run again from scratch. The converted spans are cleared,
- * because the document no longer holds the Bengali they described.
+ * because the document no longer holds the Bengali they described, and the
+ * formatting is restored alongside the text, because the draft stored it in
+ * the same source coordinates.
  */
 function restoreDraft(): void {
-  const text = drafts.readText();
-  if (text.length === 0) return;
+  const draft = drafts.readDraft();
+  if (!draft || draft.text.length === 0) return;
 
   editor.view.dispatch({
-    changes: { from: 0, to: editor.view.state.doc.length, insert: text },
+    changes: { from: 0, to: editor.view.state.doc.length, insert: draft.text },
   });
   editor.spans.clear();
+  editor.setFormats(draft.formats);
   status.textContent = 'Draft restored.';
 }
 
@@ -186,11 +252,14 @@ function restoreDraft(): void {
  * Save the current document as a draft.
  *
  * The Latin source text is stored, not the converted text — see
- * {@link toSourceText}.
+ * {@link toSourceText}. The formatting is stored in the same source
+ * coordinates, so it is mapped back through the span substitution with
+ * {@link toSourceFormats}.
  */
 function saveDraft(): void {
   const source = toSourceText(editor.getText(), editor.spans.all);
-  drafts.saveCurrent(source);
+  const formats = toSourceFormats(editor.getText(), editor.spans.all, editor.getFormats());
+  drafts.saveCurrent(source, undefined, formats);
 }
 
 /**
@@ -247,15 +316,18 @@ function openDraft(name: string): void {
 
   drafts.select(name);
 
-  const text = drafts.readText(name);
+  const draft = drafts.readDraft(name);
+  const text = draft?.text ?? '';
 
   editor.view.dispatch({
     changes: { from: 0, to: editor.view.state.doc.length, insert: text },
   });
   editor.spans.clear();
+  editor.setFormats(draft?.formats ?? emptyFormats());
 
   status.textContent = `Opened the draft “${name}”.`;
   draftSwitcher.refresh();
+  refreshStatus();
 }
 
 /**
@@ -283,9 +355,11 @@ function createDraft(name: string): void {
     changes: { from: 0, to: editor.view.state.doc.length, insert: '' },
   });
   editor.spans.clear();
+  editor.setFormats(emptyFormats());
 
   status.textContent = `Created the draft “${unique}”.`;
   draftSwitcher.refresh();
+  refreshStatus();
 }
 
 /**
@@ -329,9 +403,11 @@ function deleteDraft(name: string): void {
     changes: { from: 0, to: editor.view.state.doc.length, insert: '' },
   });
   editor.spans.clear();
+  editor.setFormats(emptyFormats());
 
   status.textContent = `Deleted the draft “${name}”.`;
   draftSwitcher.refresh();
+  refreshStatus();
 }
 
 /**
@@ -359,6 +435,9 @@ function renameDraft(from: string, to: string): void {
 /**
  * Export the document and offer it as a download.
  *
+ * The `.txt` export is plain text and carries no formatting; the `.odt`
+ * export carries the document's structure, so the formats go with it.
+ *
  * @param format The format to export to.
  */
 async function runExport(format: ExportFormat): Promise<void> {
@@ -366,7 +445,7 @@ async function runExport(format: ExportFormat): Promise<void> {
   status.textContent = `Exporting as .${format}…`;
 
   try {
-    const bytes = await exportText(text, format);
+    const bytes = await exportText(text, format, editor.getFormats());
     downloadBytes(exportFileName(format), bytes, EXPORT_MIME_TYPES[format]);
     status.textContent = `Exported as .${format}.`;
   } catch (error: unknown) {
@@ -387,11 +466,16 @@ loadWordlists()
     editor.setWordlists(lists);
     status.textContent = 'Ready.';
     restoreDraft();
+    refreshStatus();
   })
   .catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     status.textContent = `Dictionaries failed to load: ${message}`;
   });
+
+// The status bar shows the draft that is open, so it is filled in as soon
+// as the shell is up rather than waiting for the dictionaries.
+refreshStatus();
 
 // --- Persistence on the way out ------------------------------------------
 
@@ -427,7 +511,7 @@ document.addEventListener('keydown', (event) => {
   // the user means here.
   if (event.key === 's') {
     event.preventDefault();
-    void runExport('docx');
+    void runExport('odt');
     return;
   }
 
@@ -454,6 +538,39 @@ function modeNote(current: EditorMode): string {
   }
 }
 
+// --- The status bar -------------------------------------------------------
+
+/**
+ * Refresh the status bar and the formatting toolbar.
+ *
+ * The status bar is a strip of quiet facts, so it is rebuilt from the
+ * editor's own state on every change rather than kept in step by hand. The
+ * toolbar is refreshed at the same time, because what it shows pressed is
+ * derived from the selection in exactly the same way.
+ */
+function refreshStatus(): void {
+  const text = editor.getText();
+
+  statusMode.textContent = MODE_LABELS[mode];
+  statusCounts.textContent = `${countWords(text)} words · ${text.length} characters`;
+  statusDraft.textContent = drafts.currentName;
+
+  formattingToolbar?.refresh();
+}
+
+/**
+ * Count the words in the document.
+ *
+ * A word is a run of non-space characters, which is close enough to what a
+ * reader counts and needs no dictionary.
+ *
+ * @param text The document text.
+ */
+function countWords(text: string): number {
+  const words = text.trim().split(/\s+/).filter((word) => word.length > 0);
+  return words.length;
+}
+
 /**
  * Build a toolbar button.
  *
@@ -466,6 +583,20 @@ function toolbarButton(label: string, className: string): HTMLButtonElement {
   button.className = `toolbar__button ${className}`;
   button.textContent = label;
   return button;
+}
+
+/**
+ * Build a toolbar group.
+ *
+ * @param label The group's accessible name.
+ */
+function toolbarGroup(label: string): HTMLElement {
+  const group = document.createElement('div');
+  group.className = 'toolbar__group';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', label);
+  toolbar.appendChild(group);
+  return group;
 }
 
 /**

@@ -23,15 +23,19 @@ import {
   EditorState,
   StateEffect,
   StateField,
+  RangeSet,
+  RangeSetBuilder,
   type Extension,
   type Transaction,
 } from '@codemirror/state';
 import {
+  Decoration,
   EditorView,
   drawSelection,
   highlightActiveLine,
   keymap,
   placeholder,
+  type DecorationSet,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, invertedEffects } from '@codemirror/commands';
 import { highlightSelectionMatches } from '@codemirror/search';
@@ -46,6 +50,14 @@ import { planRevert, planToggle } from './toggle';
 import type { IgnoreList } from './ignorelist';
 import { findProtectedRanges } from './protected';
 import { WordPopover } from './popover';
+import {
+  FormatStore,
+  lineAlignedRange,
+  shouldApplyInline,
+  type BlockFormat,
+  type DocumentFormats,
+  type InlineFormat,
+} from './formatting';
 
 /**
  * A report of one conversion, handed back to the application.
@@ -214,6 +226,245 @@ const spanStoreField = StateField.define<SpanStore>({
 });
 
 /**
+ * The effect that replaces the document's formatting.
+ *
+ * The whole set is carried, rather than a single range, because a format
+ * toggle is a *decision about the document* — the toolbar computes the new
+ * set and hands it over. The effect is what the history inverts.
+ */
+const setFormats = StateEffect.define<{
+  /** The document's formats after the change. */
+  formats: DocumentFormats;
+  /**
+   * The document's formats before the change.
+   *
+   * The history needs this to invert the change exactly: undoing a bold run
+   * has to restore the heading that was there too, not wipe the document's
+   * formatting bare.
+   */
+  previous: DocumentFormats;
+}>();
+
+/**
+ * Teach the history how to invert a formatting change.
+ *
+ * The same pattern the converted spans use: the history stores the
+ * inverted form of whatever it is given, so that undoing a format toggle
+ * restores the formats the document had before it and redoing it puts them
+ * back.
+ */
+const formatHistoryExtension = invertedEffects.of((tr) => {
+  const inverted: StateEffect<any>[] = [];
+
+  for (const effect of tr.effects) {
+    if (effect.is(setFormats)) {
+      // The inverse restores the formats the document had *before* the
+      // change, so undoing one format toggle leaves the others alone.
+      inverted.push(
+        setFormats.of({
+          formats: effect.value.previous,
+          previous: effect.value.formats,
+        }),
+      );
+    }
+  }
+
+  return inverted;
+});
+
+/**
+ * The state field holding the formatting store.
+ *
+ * The store lives in the editor state rather than in a closure, so that
+ * undo and redo restore it alongside the text — the same reason the
+ * converted-span store lives there.
+ */
+const formatStoreField = StateField.define<FormatStore>({
+  create: () => new FormatStore(),
+  update(store, tr) {
+    // Map the stored offsets through the change, exactly as the span store
+    // does. A conversion changes the length of the text it replaces, and
+    // the formats covering that text have to grow with it.
+    if (tr.docChanged) {
+      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+        store.applyChange({
+          from: fromA,
+          removed: toA - fromA,
+          inserted: inserted.toString().length,
+        });
+      });
+    }
+
+    for (const effect of tr.effects) {
+      if (effect.is(setFormats)) {
+        store.replace(effect.value.formats);
+      }
+    }
+
+    return store;
+  },
+});
+
+/**
+ * The state field that draws the formatting.
+ *
+ * It reads the store the other field holds and turns it into decorations.
+ * Keeping the drawing separate from the storing means the store stays a
+ * plain object with no view in it, and the decorations are recomputed
+ * whenever either the store or the document changes.
+ */
+const formatDecorationField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(_deco, tr) {
+    // The decorations are rebuilt from the store after every change, so
+    // they always describe the document as it now is.
+    const store = tr.state.field(formatStoreField);
+    return buildFormatDecorations(store.snapshot(), tr.state.doc);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+/**
+ * The decorations that draw the formatting.
+ *
+ * The document text stays flat — the formatting is *drawn*, not encoded in
+ * the text — so the converter, the drafts and the plain-text export all
+ * keep working on the same flat text they work on today.
+ */
+/**
+ * Build the decorations for a document's formats.
+ *
+ * @param formats The document's formats.
+ * @param doc The document, for the line decorations.
+ */
+function buildFormatDecorations(
+  formats: DocumentFormats,
+  doc: { length: number; lineAt: (pos: number) => { from: number; to: number } },
+): DecorationSet {
+  const marks = new RangeSetBuilder<Decoration>();
+
+  for (const range of formats.inlines) {
+    const from = Math.max(0, Math.min(range.from, doc.length));
+    const to = Math.max(from, Math.min(range.to, doc.length));
+    if (to <= from) continue;
+
+    marks.add(
+      from,
+      to,
+      Decoration.mark({
+        class: `doc-inline doc-inline--${range.format}`,
+      }),
+    );
+  }
+
+  // The line decorations are built separately, because a line decoration
+  // is added to the line it decorates rather than to a character range.
+  const lines = new RangeSetBuilder<Decoration>();
+
+  for (const range of formats.blocks) {
+    const from = Math.max(0, Math.min(range.from, doc.length));
+    const to = Math.max(from, Math.min(range.to, doc.length));
+
+    // Every line the range touches is decorated.
+    let position = from;
+    while (position <= to) {
+      const line = doc.lineAt(position);
+      lines.add(
+        line.from,
+        line.from,
+        Decoration.line({ class: `doc-block doc-block--${range.format}` }),
+      );
+      if (line.to >= to) break;
+      position = line.to + 1;
+    }
+  }
+
+  return RangeSet.join([marks.finish(), lines.finish()]);
+}
+
+/**
+ * Apply a block format to the lines the selection covers.
+ *
+ * A heading is a property of a whole line, so the selection is widened to
+ * the lines it touches before the format is set.
+ *
+ * @param view The editor view.
+ * @param format The format to set.
+ * @returns `true` when a format was applied.
+ */
+export function applyBlockFormat(view: EditorView, format: BlockFormat): boolean {
+  const store = view.state.field(formatStoreField);
+  const text = view.state.doc.toString();
+  const selection = view.state.selection.main;
+
+  // A caret with no selection still names a line, and a heading is a
+  // property of a line — so a collapsed selection is widened to the line
+  // it sits on rather than being refused.
+  const from = selection.empty ? selection.head : selection.from;
+  const to = selection.empty ? selection.head + 1 : selection.to;
+
+  const range = lineAlignedRange(text, from, to);
+  if (!range) return false;
+
+  // The new formats are worked out on a *copy* of the store, and the live
+  // store is left alone. The transaction is what installs them, so the
+  // store is only ever changed by the field that owns it — which is what
+  // keeps the store in step with the document through every later change.
+  const previous = store.snapshot();
+  const next = new FormatStore();
+  next.replace(previous);
+  next.setBlock(range.from, range.to, format);
+
+  view.dispatch({
+    effects: setFormats.of({ formats: next.snapshot(), previous }),
+    userEvent: 'input.format',
+  });
+
+  return true;
+}
+
+/**
+ * Toggle an inline format over the selection.
+ *
+ * The format is applied when the selection is not already wholly covered by
+ * it, and removed when it is — so pressing bold twice leaves the text as it
+ * was.
+ *
+ * @param view The editor view.
+ * @param format The format to toggle.
+ * @returns `true` when the format was toggled.
+ */
+export function toggleInlineFormat(view: EditorView, format: InlineFormat): boolean {
+  const store = view.state.field(formatStoreField);
+  const selection = view.state.selection.main;
+
+  if (selection.empty) return false;
+
+  const from = selection.from;
+  const to = selection.to;
+
+  // As with the block format, the new formats are worked out on a copy and
+  // installed by the transaction, so the live store is only ever written by
+  // the field that owns it.
+  const previous = store.snapshot();
+  const next = new FormatStore();
+  next.replace(previous);
+
+  if (shouldApplyInline(previous, from, to, format)) {
+    next.setInline(from, to, format);
+  } else {
+    next.clearInline(from, to, format);
+  }
+
+  view.dispatch({
+    effects: setFormats.of({ formats: next.snapshot(), previous }),
+    userEvent: 'input.format',
+  });
+
+  return true;
+}
+
+/**
  * The editor's shared settings.
  */
 export interface EditorSettings {
@@ -238,6 +489,15 @@ export interface EditorSettings {
    * told so it can persist the list.
    */
   onRequestIgnore?: (word: string, ignored: boolean) => void;
+  /**
+   * Called when the document or the selection changes.
+   *
+   * The application uses this to refresh the status bar and the formatting
+   * toolbar, both of which show facts derived from the editor's own state.
+   * It fires on a selection change as well as on a text change, because a
+   * selection change is what moves the toolbar's pressed buttons.
+   */
+  onChange?: () => void;
 }
 
 /**
@@ -248,6 +508,8 @@ export interface ProbhatEditor {
   view: EditorView;
   /** The converted-span store. */
   spans: SpanStore;
+  /** The formatting store. */
+  formats: FormatStore;
   /** The inline word control's popover. */
   popover: WordPopover;
   /** Replace the wordlists, once they have loaded. */
@@ -258,6 +520,24 @@ export interface ProbhatEditor {
   getMode: () => EditorMode;
   /** The current document text. */
   getText: () => string;
+  /**
+   * The document's formats.
+   *
+   * A snapshot, so the caller cannot mutate the store by holding on to it.
+   */
+  getFormats: () => DocumentFormats;
+  /**
+   * Replace the document's formats.
+   *
+   * Used when a draft is restored.
+   *
+   * @param formats The formats to hold.
+   */
+  setFormats: (formats: DocumentFormats) => void;
+  /** Apply a block format to the lines the selection covers. */
+  applyBlockFormat: (format: BlockFormat) => boolean;
+  /** Toggle an inline format over the selection. */
+  toggleInlineFormat: (format: InlineFormat) => boolean;
   /**
    * Open the inline control over the word at `position`.
    *
@@ -313,17 +593,80 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
         keymap.of([...defaultKeymap, ...historyKeymap]),
         spanStoreField,
         spanHistoryExtension,
+        formatStoreField,
+        formatHistoryExtension,
+        formatDecorationField,
         EditorView.lineWrapping,
         placeholder('Type here. Probhat Bangla is converted as you finish each word.'),
         probhatConversionExtension(runtime, settings),
+        // The application's own view of the editor's state. The status bar
+        // and the formatting toolbar both show facts derived from the
+        // document and the selection, so they are refreshed from here rather
+        // than being kept in step by hand.
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged || update.selectionSet) settings.onChange?.();
+        }),
         EditorView.theme({
           '&': { height: '100%' },
           '.cm-content': {
-            fontFamily: 'var(--font-ui)',
-            fontSize: '17px',
-            lineHeight: '1.7',
+            // The writing surface is set in the text face, not the UI face:
+            // this is prose, and prose reads better in a serif. The Bengali
+            // runs inside it carry their own face, set below.
+            fontFamily: 'var(--font-text)',
+            fontSize: '18px',
+            lineHeight: '1.85',
           },
           '.cm-scroller': { overflow: 'auto' },
+          // The Bengali runs get the Bengali font explicitly, so the Latin
+          // text keeps the text face and the two do not fight over metrics.
+          '.bn': { fontFamily: 'var(--font-bengali)' },
+          // A heading is a real heading in the document model, so it is
+          // drawn with a real heading's metrics rather than with a larger
+          // font on an ordinary line.
+          '.doc-block--h1': {
+            fontSize: '1.55em',
+            fontWeight: '600',
+            lineHeight: '1.35',
+            marginTop: '0.5em',
+            marginBottom: '0.15em',
+          },
+          '.doc-block--h2': {
+            fontSize: '1.28em',
+            fontWeight: '600',
+            lineHeight: '1.4',
+            marginTop: '0.4em',
+            marginBottom: '0.1em',
+          },
+          '.doc-block--h3': {
+            fontSize: '1.1em',
+            fontWeight: '600',
+            lineHeight: '1.45',
+            marginTop: '0.3em',
+          },
+          '.doc-block--quote': {
+            paddingLeft: '1.1rem',
+            borderLeft: '2px solid var(--accent)',
+            fontStyle: 'italic',
+            color: 'var(--muted)',
+          },
+          // The list marker is drawn by the editor, not by the text: the
+          // document stays flat, so the marker is a decoration rather than
+          // a character.
+          '.doc-block--bullet': {
+            paddingLeft: '1.4rem',
+            position: 'relative',
+          },
+          '.doc-block--bullet::before': {
+            content: '•',
+            position: 'absolute',
+            left: '0.5rem',
+          },
+          '.doc-block--number': {
+            paddingLeft: '1.4rem',
+            position: 'relative',
+          },
+          '.doc-inline--bold': { fontWeight: '700' },
+          '.doc-inline--italic': { fontStyle: 'italic' },
         }),
         EditorView.contentAttributes.of({ 'aria-label': 'Probhat editor' }),
       ],
@@ -333,6 +676,7 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
   return {
     view,
     spans: view.state.field(spanStoreField),
+    formats: view.state.field(formatStoreField),
     popover,
     setWordlists: (next) => {
       runtime.lists = next;
@@ -343,6 +687,15 @@ export function createEditor(parent: HTMLElement, settings: EditorSettings): Pro
     },
     getMode: () => runtime.mode,
     getText: () => view.state.doc.toString(),
+    getFormats: () => view.state.field(formatStoreField).snapshot(),
+    setFormats: (formats) => {
+      const store = view.state.field(formatStoreField);
+      view.dispatch({
+        effects: setFormats.of({ formats, previous: store.snapshot() }),
+      });
+    },
+    applyBlockFormat: (format) => applyBlockFormat(view, format),
+    toggleInlineFormat: (format) => toggleInlineFormat(view, format),
     openControlAt: (position: number) =>
       openWordControl(view, position, runtime, settings, popover),
     destroy: () => {
@@ -449,10 +802,30 @@ function probhatControlExtension(
   return [
     // The one-keystroke revert. It is bound ahead of the history keymap, so
     // it wins over the ordinary undo when a conversion can be reverted.
+    //
+    // The formatting shortcuts live here too, for the same reason: the
+    // default keymap binds `Mod-b` to insertBold and `Mod-i` to insertItalic,
+    // and those would otherwise shadow the document's own bold and italic.
     keymap.of([
       {
         key: 'Mod-z',
         run: (view) => revertLastConversion(view, settings),
+      },
+      {
+        key: 'Mod-b',
+        run: (view) => toggleInlineFormat(view, 'bold'),
+      },
+      {
+        key: 'Mod-i',
+        run: (view) => toggleInlineFormat(view, 'italic'),
+      },
+      {
+        key: 'Mod-Shift-7',
+        run: (view) => applyBlockFormat(view, 'bullet'),
+      },
+      {
+        key: 'Mod-Shift-8',
+        run: (view) => applyBlockFormat(view, 'number'),
       },
       {
         key: 'Alt-b',

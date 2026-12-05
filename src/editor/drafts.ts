@@ -28,6 +28,16 @@
  *     queued in the background.
  */
 
+import {
+  emptyFormats,
+  lineEndAt,
+  lineStartAt,
+  type BlockFormat,
+  type BlockRange,
+  type DocumentFormats,
+  type InlineRange,
+} from './formatting';
+
 /**
  * A place to store a string.
  *
@@ -71,14 +81,21 @@ export interface Draft {
   text: string;
   /** When the draft was last saved, as an ISO timestamp. */
   updatedAt: string;
+  /** The document's formatting, in its Latin source form. */
+  formats: DocumentFormats;
 }
 
 /**
  * The shape stored under a draft key.
+ *
+ * `formats` is optional, because a draft saved before the editor had
+ * formatting carries no formatting at all — and an old draft must still
+ * open.
  */
 interface StoredDraft {
   text: string;
   updatedAt: string;
+  formats?: DocumentFormats | undefined;
 }
 
 /**
@@ -184,14 +201,20 @@ export class DraftStore {
    * @param name The draft's name. Defaults to the current draft.
    * @param text The document text, in its Latin source form.
    * @param updatedAt When the draft was saved. Defaults to now.
+   * @param formats The document's formatting, in its Latin source form.
    */
-  save(name: string = this.current, text: string, updatedAt: string = new Date().toISOString()): void {
+  save(
+    name: string = this.current,
+    text: string,
+    updatedAt: string = new Date().toISOString(),
+    formats: DocumentFormats = emptyFormats(),
+  ): void {
     const key = this.keyFor(name);
     if (text.length === 0) {
       this.remove(name);
       return;
     }
-    const stored: StoredDraft = { text, updatedAt };
+    const stored: StoredDraft = { text, updatedAt, formats };
     try {
       this.storage.setItem(key, JSON.stringify(stored));
     } catch {
@@ -206,8 +229,13 @@ export class DraftStore {
    *
    * @param text The document text, in its Latin source form.
    * @param updatedAt When the draft was saved. Defaults to now.
+   * @param formats The document's formatting, in its Latin source form.
    */
-  saveCurrent(text: string, updatedAt?: string): void {
+  saveCurrent(text: string, updatedAt?: string, formats?: DocumentFormats): void {
+    if (formats) {
+      this.save(this.current, text, updatedAt ?? new Date().toISOString(), formats);
+      return;
+    }
     this.save(this.current, text, updatedAt);
   }
 
@@ -254,7 +282,7 @@ export class DraftStore {
     if (!source) return false;
     const target = normalizeName(to);
     if (target.length === 0) return false;
-    this.save(target, source.text, source.updatedAt);
+    this.save(target, source.text, source.updatedAt, source.formats);
     return true;
   }
 
@@ -285,7 +313,7 @@ export class DraftStore {
 
     // The text moves to the new key first, so a failure to write it leaves
     // the old draft intact rather than losing it.
-    this.save(target, draft.text, draft.updatedAt);
+    this.save(target, draft.text, draft.updatedAt, draft.formats);
     if (!this.has(target)) return false;
 
     this.remove(source);
@@ -424,6 +452,7 @@ export class DraftStore {
       stored = {
         text: candidate.text,
         updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : '',
+        formats: readFormats(candidate.formats),
       };
     } catch {
       // Corrupt JSON: treat the draft as absent.
@@ -434,6 +463,7 @@ export class DraftStore {
       name: key.slice(DRAFT_KEY_PREFIX.length),
       text: stored.text,
       updatedAt: stored.updatedAt,
+      formats: stored.formats ?? emptyFormats(),
     };
   }
 }
@@ -488,6 +518,172 @@ export function toSourceText(text: string, spans: readonly DraftSpan[]): string 
   }
 
   return out;
+}
+
+/**
+ * Read the formatting out of a stored draft.
+ *
+ * A draft written before the editor had formatting carries none, and one
+ * written by a hand-edited storage value carries something arbitrary. Both
+ * read as "no formatting" rather than as a crash or as a document whose
+ * ranges point at nothing.
+ *
+ * @param value The stored value.
+ */
+function readFormats(value: unknown): DocumentFormats | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+
+  const candidate = value as { blocks?: unknown; inlines?: unknown };
+  if (!Array.isArray(candidate.blocks) || !Array.isArray(candidate.inlines)) return undefined;
+
+  const blocks: BlockRange[] = [];
+  for (const entry of candidate.blocks) {
+    if (!entry || typeof entry !== 'object') continue;
+    const range = entry as Partial<BlockRange>;
+    if (typeof range.from !== 'number' || typeof range.to !== 'number') continue;
+    if (!isBlockFormat(range.format)) continue;
+    blocks.push({ from: range.from, to: range.to, format: range.format });
+  }
+
+  const inlines: InlineRange[] = [];
+  for (const entry of candidate.inlines) {
+    if (!entry || typeof entry !== 'object') continue;
+    const range = entry as Partial<InlineRange>;
+    if (typeof range.from !== 'number' || typeof range.to !== 'number') continue;
+    if (range.format !== 'bold' && range.format !== 'italic') continue;
+    inlines.push({ from: range.from, to: range.to, format: range.format });
+  }
+
+  return { blocks, inlines };
+}
+
+/**
+ * Is this a block format the editor knows?
+ */
+function isBlockFormat(value: unknown): value is Exclude<BlockFormat, 'paragraph'> {
+  return (
+    value === 'h1' ||
+    value === 'h2' ||
+    value === 'h3' ||
+    value === 'quote' ||
+    value === 'bullet' ||
+    value === 'number'
+  );
+}
+
+/**
+ * Restore the *source* formatting of a document: the formatting the Latin
+ * source text carried before the spans were converted.
+ *
+ * `toSourceText` puts the Latin back in place of the Bengali, and that
+ * substitution changes every offset after it: a span that was 5 Bengali
+ * characters long and 7 Latin characters long pushes everything after it
+ * three characters further right. The formatting has to be moved by the
+ * same amount, or a heading would end up on the wrong words once the draft
+ * was restored.
+ *
+ * The mapping is the mirror image of `toSourceText`'s: working backwards
+ * through the spans, an offset *before* a span is unchanged, an offset
+ * *after* a span shifts by the span's length difference, and an offset
+ * *inside* a span shifts to the span's start — because the whole span is
+ * replaced by a single run of Latin.
+ *
+ * A format range that ends up empty, or that no longer covers any text,
+ * is dropped rather than kept as a range that points at nothing.
+ *
+ * @param text The document text, as the editor holds it.
+ * @param spans The converted spans, in document order.
+ * @param formats The document's formatting, as the editor holds it.
+ */
+export function toSourceFormats(
+  text: string,
+  spans: readonly DraftSpan[],
+  formats: DocumentFormats,
+): DocumentFormats {
+  const blocks: BlockRange[] = [];
+  const inlines: InlineRange[] = [];
+
+  // A block range covers whole lines, so it is mapped like a line rather
+  // than like a character run: a span that sits inside it does not split
+  // it, because the line it covers survives the substitution.
+  const blockMap = new Map<BlockRange, { from: number; to: number }>();
+  for (const range of formats.blocks) {
+    blockMap.set(range, mapSourceRange(range.from, range.to, spans));
+  }
+
+  for (const range of formats.inlines) {
+    const mapped = mapSourceRange(range.from, range.to, spans);
+    if (mapped.to <= mapped.from) continue;
+    inlines.push({ from: mapped.from, to: mapped.to, format: range.format });
+  }
+
+  for (const range of formats.blocks) {
+    const mapped = blockMap.get(range);
+    if (!mapped) continue;
+    if (mapped.to <= mapped.from) continue;
+    blocks.push({ from: mapped.from, to: mapped.to, format: range.format });
+  }
+
+  // The block ranges are line-aligned in the source text too, and the
+  // source text may have different line breaks than the converted one, so
+  // they are re-aligned to the source's lines.
+  const sourceText = toSourceText(text, spans);
+  const aligned: BlockRange[] = [];
+
+  for (const range of blocks) {
+    const start = lineStartAt(sourceText, range.from);
+    const end = lineEndAt(sourceText, range.to);
+    if (end <= start) continue;
+    aligned.push({ from: start, to: end, format: range.format });
+  }
+
+  return { blocks: aligned, inlines };
+}
+
+/**
+ * Map one range's offsets back through the span substitution.
+ *
+ * @param from The range's start.
+ * @param to The range's end.
+ * @param spans The converted spans, in document order.
+ */
+function mapSourceRange(
+  from: number,
+  to: number,
+  spans: readonly DraftSpan[],
+): { from: number; to: number } {
+  let start = from;
+  let end = to;
+
+  // Backwards, for the same reason `toSourceText` works backwards: an
+  // earlier span's offsets are still valid.
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const span = spans[i]!;
+    const latinLength = span.latin.length;
+    const spanLength = span.to - span.from;
+    const shift = latinLength - spanLength;
+
+    // Both ends are before the span: unchanged.
+    if (end <= span.from) continue;
+
+    // Both ends are after the span: both shift by the span's difference.
+    if (start >= span.to) {
+      start += shift;
+      end += shift;
+      continue;
+    }
+
+    // The range straddles the span: the part before it stays, the part
+    // after it shifts, and the span itself becomes the Latin run.
+    if (start < span.from) {
+      end += shift;
+    } else {
+      start = span.from;
+      end = span.from + latinLength + (end - span.to);
+    }
+  }
+
+  return { from: start, to: end };
 }
 
 /**

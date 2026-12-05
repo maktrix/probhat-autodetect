@@ -1,0 +1,95 @@
+# Builds the two distributable builds and attaches them to a GitHub release.
+#
+# There is no website: the editor is distributed from the release page, so a
+# tagged commit is what publishes it. Push a tag and the workflow builds both
+# targets and uploads them.
+#
+#   git tag v1.0
+#   git push origin v1.0
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  # A manual run publishes the current commit under the tag you give it.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The tag to create or update (e.g. v1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run the test suite
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build the standalone file
+        run: npm run build:single
+
+      - name: Build the PWA
+        run: npm run build
+
+      # The standalone build has everything inlined, so it is one file that
+      # opens straight from disk. It is renamed so the name on the download
+      # page says what it is.
+      - name: Rename the standalone build
+        run: mv dist-single/index.html probhat-editor.html
+
+      - name: Package the PWA build
+        run: |
+          cd dist
+          zip -r ../probhat-editor-pwa.zip . -x '*.map'
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            probhat-editor.html
+            probhat-editor-pwa.zip
+          body: |
+            ## Probhat Auto-Detect Editor
+
+            Type Bengali on an English keyboard. Words that are really Probhat
+            Bangla are converted as you finish them.
+
+            ### Downloads
+
+            - **`probhat-editor.html`** — the whole editor in one file. Download
+              it, double-click it, and it opens in your browser. Nothing to
+              install, and it works offline.
+
+            - **`probhat-editor-pwa.zip`** — the installable version, with the
+              Bengali font and the wordlists cached. Unzip it and serve it from
+              any web server, or install it from the browser.
+
+            ### Instructions
+
+            [ব্যবহার-নির্দেশনা.md](https://github.com/maktrix/probhat-autodetect/blob/main/%E0%A6%AC%E0%A7%8D%E0%A6%AC%E0%A6%BE%E0%A6%B9%E0%A6%BE%E0%A6%B0-%E0%A6%A8%E0%A6%BF%E0%A6%B0%E0%A7%8D%E0%A6%A6%E0%A7%87%E0%A6%B6%E0%A6%A8%E0%A6%BE.md)
+            — the guide, in Bangla.

@@ -3,8 +3,10 @@
 A web editor that detects when English-keyboard input is really Probhat Bangla
 and converts it to Bengali in place.
 
-You type `In/q/rji*` on an English keyboard; the editor notices that it is
-Bengali, and renders it as `ঈশ্বরের`. Real English words are left alone.
+You type `s/bBab[r` on an English keyboard; the editor notices that it is
+Bengali, and renders it as `স্বভাবের`. Real English words are left alone.
+
+> **ব্যবহার করতে চান?** [ব্যবহার-নির্দেশনা.md](ব্যবহার-নির্দেশনা.md) — নামানো, ইনস্টল করা ও ব্যবহারের নির্দেশনা বাংলায়।
 
 ## Status
 

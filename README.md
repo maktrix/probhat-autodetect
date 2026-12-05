@@ -38,6 +38,7 @@ npm run dev           # the dev server
 |---|---|
 | `npm test` | The whole test suite (`vitest run`). |
 | `npm run test:watch` | The same suite, in watch mode. |
+| `npm run test:e2e` | The browser tests (`playwright test`) — the editor driven in a real Chromium. |
 | `npm run typecheck` | `tsc --noEmit`. |
 | `npm run eval` | The detector's precision/recall report against the hand-typed ground truth and the full English dictionary. |
 | `npm run eval:mixed` | The Phase 5 harness: false conversions per 1,000 English words and missed conversions per 1,000 Probhat words, on the mixed corpus. |
@@ -45,6 +46,24 @@ npm run dev           # the dev server
 | `npm run build` | The production build into `dist/`, including the service worker and the web manifest. |
 | `npm run build:single` | The single-file build into `dist-single/` — one HTML file with everything inlined. |
 | `npm run preview` | Serves the built output. |
+
+### The browser tests
+
+The suite under `tests/` runs in Node and jsdom, which is enough for the
+logic but not for the parts that only exist in a browser: the download the
+export button offers, the keyboard shortcut, the conversion happening in the
+editor as a word is finished. Those live in `e2e/` and are driven by
+Playwright against a real Chromium.
+
+```bash
+npx playwright install chromium   # once, to fetch the browser
+npm run test:e2e
+```
+
+Playwright starts the dev server itself, so nothing needs to be running
+beforehand. The tests read the downloaded file back with a zip reader of
+their own, so the export is checked the way a reader checks it: the first
+entry must be `mimetype`, stored uncompressed.
 
 `npm run eval` and `npm run eval:mixed` print the two numbers that decide
 whether the editor is usable, and the harness always prints them together:
@@ -82,7 +101,8 @@ src/main.ts          the application entry point — the only place the DOM is w
 testdata/            the hand-typed ground truth
 data/                the reference wordlists
 scripts/             the evaluation harnesses
-tests/               the test suite
+tests/               the test suite (Node and jsdom)
+e2e/                 the browser tests (Playwright and Chromium)
 ```
 
 ### The two kinds of module
@@ -101,7 +121,9 @@ modes, the words the settings drawer offers, the actions the word control
 offers and the drafts themselves all live in a pure module next door; the DOM
 module reads them and writes them back. That is what keeps the UI testable
 without a browser, and it is why the test suite runs in jsdom only where
-CodeMirror is genuinely needed.
+CodeMirror is genuinely needed. What jsdom cannot cover — the download, the
+keyboard shortcut, the conversion happening on screen — is covered by the
+Playwright tests in `e2e/`.
 
 ## How the detector decides
 

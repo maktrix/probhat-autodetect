@@ -47,6 +47,20 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # The guide's file name is not ASCII, so a link to it has to be
+      # percent-encoded. A wrong byte produces a URL that looks right and
+      # returns a 404, which is exactly the kind of thing that ships
+      # silently. This checks the link the release body will carry.
+      - name: Check the guide link
+        run: |
+          URL="https://github.com/maktrix/probhat-autodetect/blob/main/$(python3 -c "import urllib.parse; print(urllib.parse.quote('ব্যবহার-নির্দেশনা.md'))")"
+          echo "Checking $URL"
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' -L "$URL")
+          if [ "$CODE" != "200" ]; then
+            echo "The guide link returns $CODE"
+            exit 1
+          fi
+
       - name: Build the standalone file
         run: npm run build:single
 
@@ -91,5 +105,5 @@ jobs:
 
             ### Instructions
 
-            [ব্যবহার-নির্দেশনা.md](https://github.com/maktrix/probhat-autodetect/blob/main/%E0%A6%AC%E0%A7%8D%E0%A6%AC%E0%A6%BE%E0%A6%B9%E0%A6%BE%E0%A6%B0-%E0%A6%A8%E0%A6%BF%E0%A6%B0%E0%A7%8D%E0%A6%A6%E0%A7%87%E0%A6%B6%E0%A6%A8%E0%A6%BE.md)
-            — the guide, in Bangla.
+            The guide, in Bangla:
+            https://github.com/maktrix/probhat-autodetect/blob/main/%E0%A6%AC%E0%A7%8D%E0%A6%AF%E0%A6%AC%E0%A6%B9%E0%A6%BE%E0%A6%B0-%E0%A6%A8%E0%A6%BF%E0%A6%B0%E0%A7%8D%E0%A6%A6%E0%A7%87%E0%A6%B6%E0%A6%A8%E0%A6%BE.md

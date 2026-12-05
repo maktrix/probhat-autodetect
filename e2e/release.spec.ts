@@ -13,7 +13,7 @@ import { resolve } from 'node:path';
  * network is not available, since the release only exists after a tag.
  */
 const ASSET_URL =
-  'https://github.com/maktrix/probhat-autodetect/releases/download/v1.0/probhat-editor.html';
+  'https://github.com/maktrix/probhat-autodetect/releases/latest/download/probhat-editor.html';
 
 const DOWNLOADED = resolve(
   import.meta.dirname,

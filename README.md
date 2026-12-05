@@ -76,7 +76,7 @@ src/editor/          the editor's own layers
   ignorelist.ts      the never-convert list on its own
   drafts.ts          local drafts in localStorage
   draftswitcher.ts   the draft switcher panel (DOM)
-  export.ts          .txt and .docx export
+  export.ts          .txt and .odt export
   wordlists.ts       browser-side wordlist loading
 src/main.ts          the application entry point — the only place the DOM is wired
 testdata/            the hand-typed ground truth
@@ -199,13 +199,26 @@ next word depend on the last one's verdict.
 The toolbar exports the document in two formats:
 
 - **`.txt`** — plain UTF-8, with a trailing newline and no byte-order mark.
-- **`.docx`** — a Word document. Bengali is a complex script, so the document
-  names the Bengali font in the *complex-script* slot (`w:cs`) rather than the
-  Latin one, sets the matching complex-script size (`w:szCs`), and marks the
-  paragraph right-to-left (`w:bidi`, `w:rtl`). Without those hints Word renders
-  the conjuncts in the wrong order.
+- **`.odt`** — an OpenDocument text file, which LibreOffice, OpenOffice,
+  Google Docs, Word and most other readers open natively. It carries the
+  document's formatting: headings, bold and italic runs, quotes, and bullet
+  and numbered lists all survive the round trip.
 
-`Ctrl+S` exports a `.docx` rather than saving the page — the draft is already
+The `.odt` is built by hand rather than by a library — the package is a zip of
+five small XML parts, and writing it directly keeps the export free of any
+dependency. Three details matter for a reader to accept it:
+
+- **`mimetype` comes first and is stored uncompressed.** A reader sniffs the
+  file by its first bytes, so the package has to start with the literal MIME
+  type.
+- **A run's character properties live in a style, not on the run.** The `fo:`
+  attributes of a `text:span` are ignored, so bold has to be a style in the
+  content part that the span names.
+- **Bengali is a complex script.** The font is named in the complex-script
+  slots — `style:font-name-complex` and `fo:font-family` — or the conjuncts
+  render in the wrong order.
+
+`Ctrl+S` exports a `.odt` rather than saving the page — the draft is already
 saved automatically.
 
 ### Offline use
@@ -240,8 +253,8 @@ The two builds differ in what they can be:
 Both builds contain the same editor and the same wordlists; only the packaging
 differs.
 
-The `docx` library is loaded with a dynamic import, so it is split into its own
-chunk and fetched only when a `.docx` is exported. Most visits never export one.
+The export has no dependencies of its own: the `.odt` package is written
+directly, so nothing extra is downloaded when a document is exported.
 
 ## Reference assets
 
